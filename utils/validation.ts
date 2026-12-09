@@ -280,3 +280,11 @@ export const appliancePresetSchema = z.object({
     .min(1, 'Choose a duration between 1 minute and 24 hours')
     .max(1440, 'Choose a duration between 1 minute and 24 hours'),
 });
+
+export const inviteSchema = z.object({
+  email: z.string().min(1, 'Email is required').email('Please enter a valid email address'),
+});
+
+export function isValidHouseName(name: string): boolean {
+  return name.trim().length >= 1 && name.trim().length <= 60;
+}
