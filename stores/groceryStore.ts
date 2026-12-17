@@ -421,6 +421,9 @@ export const useGroceryStore = create<GroceryStore>()(
 
           const versionAtStart = get().clearVersion;
           const loadStartedAt = Date.now();
+          // Items still saving when this query starts may be missing from its
+          // result even if their save finishes before the result is applied.
+          const pendingAtStart = new Set(_pendingInserts.keys());
           // Forget add times too old to matter for any reload still running.
           _localAddedAt.forEach((at, itemId) => {
             if (loadStartedAt - at > 60_000) _localAddedAt.delete(itemId);
@@ -441,7 +444,10 @@ export const useGroceryStore = create<GroceryStore>()(
           const cleared = get().clearVersion !== versionAtStart;
           // A newer load (or unsubscribe) superseded this one — drop its result.
           if (seq !== _loadSeq) return;
-          const base = cleared ? fetchedItems.filter((i) => !i.isChecked) : fetchedItems;
+          // Never bring back a row deleted on this device while the query ran.
+          const base = (cleared ? fetchedItems.filter((i) => !i.isChecked) : fetchedItems).filter(
+            (i) => !isTombstoned(i.id)
+          );
           // Items added on this device while this reload was running (or still
           // saving) may be missing from — or older in — what it fetched. Keep the
           // local copy of each, so a new item never vanishes and a tap made on it
@@ -449,7 +455,9 @@ export const useGroceryStore = create<GroceryStore>()(
           const keepLocal = get().items.filter(
             (i) =>
               !isTombstoned(i.id) &&
-              (_pendingInserts.has(i.id) || (_localAddedAt.get(i.id) ?? 0) >= loadStartedAt)
+              (_pendingInserts.has(i.id) ||
+                pendingAtStart.has(i.id) ||
+                (_localAddedAt.get(i.id) ?? 0) >= loadStartedAt)
           );
           const localIds = new Set(keepLocal.map((i) => i.id));
           set({

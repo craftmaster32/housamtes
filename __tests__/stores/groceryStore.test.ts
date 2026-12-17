@@ -1443,6 +1443,75 @@ describe('addItem', () => {
     }
   });
 
+  it('keeps an item whose save finishes while a reload that started after it is running', async () => {
+    let releaseLoad: (r: { data: unknown; error: unknown }) => void = () => {};
+    const loadResult = new Promise<{ data: unknown; error: unknown }>((r) => {
+      releaseLoad = r;
+    });
+    interface SlowLoad {
+      select: () => SlowLoad;
+      eq: () => SlowLoad;
+      order: () => Promise<{ data: unknown; error: unknown }>;
+    }
+    const slowLoad: SlowLoad = {
+      select: (): SlowLoad => slowLoad,
+      eq: (): SlowLoad => slowLoad,
+      order: (): Promise<{ data: unknown; error: unknown }> => loadResult,
+    };
+    const d = deferredInsert();
+    mockFrom.mockImplementation(() => (mockFrom.mock.calls.length === 1 ? d.chain : slowLoad));
+
+    const realNow = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(realNow);
+    try {
+      // Add first, then a reload starts a moment later while the save is running.
+      const adding = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+      const id = useGroceryStore.getState().items[0].id;
+      nowSpy.mockReturnValue(realNow + 50);
+      const loading = useGroceryStore.getState().load('house-1');
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // The save finishes, then the reload (which queried too early) lands.
+      d.resolve({ data: rawRow({ id, name: 'Eggs' }), error: null });
+      await adding;
+      releaseLoad({ data: [], error: null });
+      await loading;
+
+      expect(useGroceryStore.getState().items.map((i) => i.id)).toEqual([id]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('does not bring back a deleted item from a reload that fetched it before the delete', async () => {
+    seedItems({ id: 'item-1' });
+    let releaseLoad: (r: { data: unknown; error: unknown }) => void = () => {};
+    const loadResult = new Promise<{ data: unknown; error: unknown }>((r) => {
+      releaseLoad = r;
+    });
+    interface SlowLoad {
+      select: () => SlowLoad;
+      eq: () => SlowLoad;
+      order: () => Promise<{ data: unknown; error: unknown }>;
+    }
+    const slowLoad: SlowLoad = {
+      select: (): SlowLoad => slowLoad,
+      eq: (): SlowLoad => slowLoad,
+      order: (): Promise<{ data: unknown; error: unknown }> => loadResult,
+    };
+    mockFrom.mockImplementation(() => (mockFrom.mock.calls.length === 1 ? slowLoad : ok(null)));
+
+    const loading = useGroceryStore.getState().load('house-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    await useGroceryStore.getState().deleteItem('item-1');
+    releaseLoad({ data: [rawRow({ id: 'item-1' })], error: null });
+    await loading;
+
+    expect(useGroceryStore.getState().items).toHaveLength(0);
+  });
+
   it("keeps a tap on a still-saving item when a reload brings the server's copy", async () => {
     const d = deferredInsert();
     let id = '';
