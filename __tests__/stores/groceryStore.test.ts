@@ -1385,4 +1385,28 @@ describe('addItem', () => {
     expect(mockFrom).toHaveBeenCalledTimes(2);
     expect(useGroceryStore.getState().items).toHaveLength(0);
   });
+
+  it('keeps a deleted item gone even when its save takes longer than 5 seconds', async () => {
+    const d = deferredInsert();
+    const del = ok(null);
+    mockFrom.mockImplementation(() => (mockFrom.mock.calls.length === 1 ? d.chain : del));
+    const realNow = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(realNow);
+
+    try {
+      const adding = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+      const id = useGroceryStore.getState().items[0].id;
+      const deleting = useGroceryStore.getState().deleteItem(id);
+
+      // The save answers 6 seconds later, after the normal 5-second delete guard.
+      nowSpy.mockReturnValue(realNow + 6000);
+      d.resolve({ data: rawRow({ id, name: 'Eggs' }), error: null });
+      await adding;
+      await deleting;
+
+      expect(useGroceryStore.getState().items).toHaveLength(0);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });

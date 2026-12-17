@@ -204,7 +204,9 @@ function tombstone(id: string): void {
 function isTombstoned(id: string): boolean {
   const at = _recentlyDeleted.get(id);
   if (at === undefined) return false;
-  if (Date.now() - at > DELETE_TOMBSTONE_MS) {
+  // Keep the tombstone while this row's insert is still saving: a slow save
+  // (over 5s) must not bring back an item the user already deleted.
+  if (Date.now() - at > DELETE_TOMBSTONE_MS && !_pendingInserts.has(id)) {
     _recentlyDeleted.delete(id);
     return false;
   }
