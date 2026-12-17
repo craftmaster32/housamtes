@@ -1,12 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {
-  View,
-  StyleSheet,
-  PanResponder,
-  AppState,
-  InteractionManager,
-  Platform,
-} from 'react-native';
+import { View, StyleSheet, PanResponder, AppState, Platform } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import * as Linking from 'expo-linking';
 import { initErrorTracking } from '@lib/errorTracking';
@@ -50,6 +43,7 @@ import { useLanguageStore } from '@stores/languageStore';
 import { useBadgeStore } from '@stores/badgeStore';
 import { goBack } from '@stores/navigationStore';
 import { registerWebPush } from '@lib/webPush';
+import { loadInWaves } from '@lib/loadInWaves';
 
 initErrorTracking();
 
@@ -58,37 +52,6 @@ initErrorTracking();
 // realtime socket. Shorter absences keep their live connection, so a reload is
 // wasted work.
 const FOREGROUND_REFRESH_MS = 20_000;
-
-// Opening the app loads in two waves instead of firing ~30 requests at once.
-// The server is small: a burst that size makes every request wait (logs showed
-// 4-6s each), so the home screen's own data now goes first and the rest follows
-// once it's in — or after this cap, so one slow request can't hold back wave two.
-const SECOND_WAVE_MAX_WAIT_MS = 2_500;
-
-/**
- * Runs the first-wave loads, then the second wave once they settle (or once
- * SECOND_WAVE_MAX_WAIT_MS passes). Returns a cancel function for effect cleanup.
- */
-function loadInWaves(firstWave: () => Promise<unknown>[], secondWave: () => void): () => void {
-  let cancelled = false;
-  let started = false;
-  let deferred: ReturnType<typeof InteractionManager.runAfterInteractions> | null = null;
-  const startSecond = (): void => {
-    if (cancelled || started) return;
-    started = true;
-    deferred = InteractionManager.runAfterInteractions(secondWave);
-  };
-  const cap = setTimeout(startSecond, SECOND_WAVE_MAX_WAIT_MS);
-  void Promise.allSettled(firstWave()).then(() => {
-    clearTimeout(cap);
-    startSecond();
-  });
-  return (): void => {
-    cancelled = true;
-    clearTimeout(cap);
-    deferred?.cancel();
-  };
-}
 
 // Web: opt out of browser auto-translation (Chrome/Safari). It mistranslates our
 // labels ("Personal" → "Staff") and shatters the icon font into empty boxes.

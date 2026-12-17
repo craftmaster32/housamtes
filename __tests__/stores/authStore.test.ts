@@ -1441,10 +1441,14 @@ describe('authStore — faster start', () => {
       house_members: ok([{ house_id: 'h1', role: 'admin', permissions: {}, houses: { id: 'h1' } }]),
       user_consents: ok([{ id: 'c1' }]),
     });
-    const createSignedUrl = jest.fn(async () => ({
-      data: { signedUrl: 'https://signed/avatar' },
-      error: null,
-    }));
+    // Signing stays pending until we release it, so this test fails if app
+    // start ever waits on the photo link again.
+    let releaseSign: () => void = () => {};
+    const signed = new Promise<{ data: { signedUrl: string }; error: null }>((resolve) => {
+      releaseSign = (): void =>
+        resolve({ data: { signedUrl: 'https://signed/avatar' }, error: null });
+    });
+    const createSignedUrl = jest.fn(() => signed);
     mockStorageFrom.mockImplementation(() => ({
       createSignedUrl,
       upload: jest.fn(async () => ({ error: null })),
@@ -1452,10 +1456,13 @@ describe('authStore — faster start', () => {
     }));
 
     await useAuthStore.getState().initialize();
-    // Profile and house are in before the photo link is made.
+    // Profile and house are in while the photo link is still being made.
     expect(useAuthStore.getState().profile?.name).toBe('Alice');
     expect(useAuthStore.getState().houseId).toBe('h1');
+    expect(useAuthStore.getState().isLoading).toBe(false);
+    expect(useAuthStore.getState().profile?.avatarUrl).toBeUndefined();
 
+    releaseSign();
     await flushDeferred();
     expect(createSignedUrl).toHaveBeenCalledTimes(1);
     expect(useAuthStore.getState().profile?.avatarUrl).toBe('https://signed/avatar');
