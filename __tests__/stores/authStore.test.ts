@@ -1389,3 +1389,151 @@ describe('authStore — uploadCover', () => {
     ).rejects.toThrow('Could not upload cover photo. Please try again.');
   });
 });
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Faster app start: fewer round trips before the house data can load
+// ────────────────────────────────────────────────────────────────────────────────
+
+describe('authStore — faster start', () => {
+  function startWithSession(): void {
+    mockAuth.onAuthStateChange.mockReturnValue({
+      data: { subscription: { unsubscribe: jest.fn() } },
+    });
+    mockAuth.getSession.mockResolvedValue({ data: { session: fakeSession() }, error: null });
+  }
+
+  it('checks the house exists in the membership request (no separate houses call)', async () => {
+    startWithSession();
+    mockTables({
+      profiles: ok({ id: 'u1', name: 'Alice', avatar_color: '#6366f1' }),
+      house_members: ok([{ house_id: 'h1', role: 'admin', permissions: {}, houses: { id: 'h1' } }]),
+      user_consents: ok([{ id: 'c1' }]),
+    });
+
+    await useAuthStore.getState().initialize();
+
+    expect(useAuthStore.getState().houseId).toBe('h1');
+    expect(mockFrom.mock.calls.map((c) => c[0])).not.toContain('houses');
+  });
+
+  it('treats a membership whose embedded house is missing as a ghost house', async () => {
+    useAuthStore.setState({ user: fakeUser(), houseId: 'h-old', role: 'admin' });
+    mockTables({
+      house_members: ok([{ house_id: 'h-ghost', role: 'admin', permissions: {}, houses: null }]),
+    });
+
+    await useAuthStore.getState().reloadMembership();
+
+    expect(useAuthStore.getState().houseId).toBeNull();
+    expect(mockFrom.mock.calls.map((c) => c[0])).not.toContain('houses');
+  });
+
+  it('opens with the profile first and fills in the photo a moment later', async () => {
+    startWithSession();
+    mockTables({
+      profiles: ok({
+        id: 'u1',
+        name: 'Alice',
+        avatar_color: '#6366f1',
+        avatar_url: 'profiles:u1/avatar',
+        cover_url: null,
+      }),
+      house_members: ok([{ house_id: 'h1', role: 'admin', permissions: {}, houses: { id: 'h1' } }]),
+      user_consents: ok([{ id: 'c1' }]),
+    });
+    // Signing stays pending until we release it, so this test fails if app
+    // start ever waits on the photo link again.
+    let releaseSign: () => void = () => {};
+    const signed = new Promise<{ data: { signedUrl: string }; error: null }>((resolve) => {
+      releaseSign = (): void =>
+        resolve({ data: { signedUrl: 'https://signed/avatar' }, error: null });
+    });
+    const createSignedUrl = jest.fn(() => signed);
+    mockStorageFrom.mockImplementation(() => ({
+      createSignedUrl,
+      upload: jest.fn(async () => ({ error: null })),
+      remove: jest.fn(async () => ({ error: null })),
+    }));
+
+    await useAuthStore.getState().initialize();
+    // Profile and house are in while the photo link is still being made.
+    expect(useAuthStore.getState().profile?.name).toBe('Alice');
+    expect(useAuthStore.getState().houseId).toBe('h1');
+    expect(useAuthStore.getState().isLoading).toBe(false);
+    expect(useAuthStore.getState().profile?.avatarUrl).toBeUndefined();
+
+    releaseSign();
+    await flushDeferred();
+    expect(createSignedUrl).toHaveBeenCalledTimes(1);
+    expect(useAuthStore.getState().profile?.avatarUrl).toBe('https://signed/avatar');
+  });
+
+  it('does not bring back a photo removed while its link was being made', async () => {
+    startWithSession();
+    mockTables({
+      profiles: ok({
+        id: 'u9',
+        name: 'Alice',
+        avatar_color: '#6366f1',
+        avatar_url: 'profiles:u9/avatar',
+        cover_url: null,
+      }),
+      house_members: ok([{ house_id: 'h1', role: 'admin', permissions: {}, houses: { id: 'h1' } }]),
+      user_consents: ok([{ id: 'c1' }]),
+    });
+    mockAuth.getSession.mockResolvedValue({ data: { session: fakeSession('u9') }, error: null });
+    let releaseSign: () => void = () => {};
+    const signed = new Promise<{ data: { signedUrl: string }; error: null }>((resolve) => {
+      releaseSign = (): void => resolve({ data: { signedUrl: 'https://signed/old' }, error: null });
+    });
+    mockStorageFrom.mockImplementation(() => ({
+      createSignedUrl: jest.fn(() => signed),
+      upload: jest.fn(async () => ({ error: null })),
+      remove: jest.fn(async () => ({ error: null })),
+    }));
+
+    await useAuthStore.getState().initialize();
+    await useAuthStore.getState().removeAvatar();
+    releaseSign();
+    await flushDeferred();
+
+    expect(useAuthStore.getState().profile?.avatarUrl).toBeUndefined();
+  });
+
+  it('keeps the photo when a second profile load lands after the first filled it in', async () => {
+    startWithSession();
+    mockTables({
+      profiles: ok({
+        id: 'u1',
+        name: 'Alice',
+        avatar_color: '#6366f1',
+        avatar_url: 'profiles:u1/avatar',
+        cover_url: null,
+      }),
+      house_members: ok([{ house_id: 'h1', role: 'admin', permissions: {}, houses: { id: 'h1' } }]),
+      user_consents: ok([{ id: 'c1' }]),
+    });
+    mockStorageFrom.mockImplementation(() => ({
+      createSignedUrl: jest.fn(async () => ({
+        data: { signedUrl: 'https://signed/avatar' },
+        error: null,
+      })),
+      upload: jest.fn(async () => ({ error: null })),
+      remove: jest.fn(async () => ({ error: null })),
+    }));
+
+    await useAuthStore.getState().initialize();
+    await flushDeferred();
+    expect(useAuthStore.getState().profile?.avatarUrl).toBe('https://signed/avatar');
+
+    // A sign-in for the same user stores its own copy of the profile afterwards.
+    mockAuth.signInWithPassword.mockResolvedValue({
+      data: { user: fakeUser(), session: fakeSession() },
+      error: null,
+    });
+    await useAuthStore.getState().signIn('alice@example.com', 'pw');
+    expect(useAuthStore.getState().profile?.avatarUrl).toBe('https://signed/avatar');
+    await flushDeferred();
+    expect(useAuthStore.getState().profile?.avatarUrl).toBe('https://signed/avatar');
+  });
+});

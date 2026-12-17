@@ -90,15 +90,28 @@ async function subscribeAndSave(userId: string, houseId: string): Promise<boolea
   }
 }
 
+// Startup calls registerWebPush from more than one place (sign-in and the data
+// load). Share one in-flight run per user+house so it only hits the server once.
+const _registerInFlight = new Map<string, Promise<void>>();
+
 /** Called on startup — re-subscribes silently if already granted. Never asks for permission. */
-export async function registerWebPush(userId: string, houseId: string): Promise<void> {
-  if (!isWebPushSupported()) return;
-  if (Notification.permission !== 'granted') return;
-  try {
-    await subscribeAndSave(userId, houseId);
-  } catch (err) {
-    captureError(err, { context: 'registerWebPush' });
-  }
+export function registerWebPush(userId: string, houseId: string): Promise<void> {
+  if (!isWebPushSupported()) return Promise.resolve();
+  if (Notification.permission !== 'granted') return Promise.resolve();
+  const key = `${userId}:${houseId}`;
+  const inFlight = _registerInFlight.get(key);
+  if (inFlight) return inFlight;
+  const run = (async (): Promise<void> => {
+    try {
+      await subscribeAndSave(userId, houseId);
+    } catch (err) {
+      captureError(err, { context: 'registerWebPush' });
+    } finally {
+      _registerInFlight.delete(key);
+    }
+  })();
+  _registerInFlight.set(key, run);
+  return run;
 }
 
 /** Called from a user tap — asks for permission then subscribes. Must be triggered by a gesture. */

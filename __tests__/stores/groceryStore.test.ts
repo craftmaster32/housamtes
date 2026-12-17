@@ -316,6 +316,25 @@ describe('clearChecked', () => {
     expect(ids).toEqual(['item-2']);
   });
 
+  it('keeps an item that was checked after the clear picked its items', async () => {
+    seedItems({ id: 'item-1', isChecked: true }, { id: 'item-2', isChecked: false });
+    mockFrom.mockImplementation(() => {
+      // The user checks item-2 while the delete for item-1 is in flight.
+      useGroceryStore.setState({
+        items: useGroceryStore
+          .getState()
+          .items.map((i) => (i.id === 'item-2' ? { ...i, isChecked: true } : i)),
+      });
+      return ok(null);
+    });
+
+    await useGroceryStore.getState().clearChecked(HOUSE_UUID);
+
+    const items = useGroceryStore.getState().items;
+    expect(items.map((i) => i.id)).toEqual(['item-2']);
+    expect(items[0].isChecked).toBe(true);
+  });
+
   it('is a no-op when houseId is empty', async () => {
     seedItems({ isChecked: true });
     await useGroceryStore.getState().clearChecked('');
@@ -1315,5 +1334,372 @@ describe('keepDraftPrivate', () => {
     await useGroceryStore.getState().keepDraftPrivate(USER_UUID, HOUSE_UUID);
 
     expect(mockFrom).not.toHaveBeenCalled();
+  });
+});
+
+// ── addItem: optimistic add ──────────────────────────────────────────────────
+
+describe('addItem', () => {
+  /** A grocery_items insert whose server reply we release by hand. */
+  function deferredInsert(): {
+    chain: Record<string, unknown>;
+    insert: jest.Mock;
+    resolve: (r: { data: unknown; error: unknown }) => void;
+  } {
+    let resolve: (r: { data: unknown; error: unknown }) => void = () => {};
+    const p = new Promise<{ data: unknown; error: unknown }>((r) => {
+      resolve = r;
+    });
+    const insert = jest.fn(() => ({ select: jest.fn(() => ({ single: jest.fn(() => p) })) }));
+    return { chain: { insert }, insert, resolve: (r) => resolve(r) };
+  }
+
+  it('shows the item on the list before the server answers', async () => {
+    const d = deferredInsert();
+    mockFrom.mockReturnValue(d.chain);
+
+    const promise = useGroceryStore.getState().addItem('Eggs', '6', 'user-1', HOUSE_UUID);
+
+    const items = useGroceryStore.getState().items;
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ name: 'Eggs', quantity: '6', addedBy: 'user-1' });
+    // Saved with the same id the list shows, so the realtime echo is a no-op.
+    const sentRow = (d.insert.mock.calls[0] as unknown[])[0] as { id: string };
+    expect(sentRow.id).toBe(items[0].id);
+
+    d.resolve({ data: rawRow({ id: sentRow.id, name: 'Eggs', quantity: '6' }), error: null });
+    await promise;
+    expect(useGroceryStore.getState().items).toHaveLength(1);
+  });
+
+  it('takes the item back off and throws when the save fails', async () => {
+    const d = deferredInsert();
+    mockFrom.mockReturnValue(d.chain);
+
+    const promise = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+    expect(useGroceryStore.getState().items).toHaveLength(1);
+
+    d.resolve({ data: null, error: { message: 'boom' } });
+    await expect(promise).rejects.toThrow('Could not add the item');
+    expect(useGroceryStore.getState().items).toHaveLength(0);
+  });
+
+  it('does not celebrate or update when an item is ticked and its save then fails', async () => {
+    mockCelebrate.mockClear();
+    const d = deferredInsert();
+    const upd = ok(null);
+    mockFrom.mockImplementation(() => (mockFrom.mock.calls.length === 1 ? d.chain : upd));
+
+    const adding = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+    const id = useGroceryStore.getState().items[0].id;
+    const toggling = useGroceryStore.getState().toggleItem(id);
+
+    d.resolve({ data: null, error: { message: 'boom' } });
+    await expect(adding).rejects.toThrow('Could not add the item');
+    await toggling;
+
+    expect(useGroceryStore.getState().items).toHaveLength(0);
+    expect(mockFrom).toHaveBeenCalledTimes(1);
+    expect(mockCelebrate).not.toHaveBeenCalled();
+  });
+
+  it('does not celebrate or update when an item is counted and its save then fails', async () => {
+    jest.useFakeTimers();
+    try {
+      mockCelebrate.mockClear();
+      const d = deferredInsert();
+      const upd = ok(null);
+      mockFrom.mockImplementation(() => (mockFrom.mock.calls.length === 1 ? d.chain : upd));
+
+      const adding = useGroceryStore.getState().addItem('Eggs', '2', 'user-1', HOUSE_UUID);
+      const id = useGroceryStore.getState().items[0].id;
+      await useGroceryStore.getState().setBoughtCount(id, 2);
+      await jest.advanceTimersByTimeAsync(5_000);
+
+      d.resolve({ data: null, error: { message: 'boom' } });
+      await expect(adding).rejects.toThrow('Could not add the item');
+      await jest.runAllTimersAsync();
+
+      expect(useGroceryStore.getState().items).toHaveLength(0);
+      expect(mockFrom).toHaveBeenCalledTimes(1);
+      expect(mockCelebrate).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('waits for the save before deleting an item removed straight after adding', async () => {
+    const d = deferredInsert();
+    const del = ok(null);
+    mockFrom.mockImplementation(() => (mockFrom.mock.calls.length === 1 ? d.chain : del));
+
+    const adding = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+    const id = useGroceryStore.getState().items[0].id;
+    const deleting = useGroceryStore.getState().deleteItem(id);
+
+    // Gone from the list at once, but no delete sent while the insert is pending.
+    expect(useGroceryStore.getState().items).toHaveLength(0);
+    await Promise.resolve();
+    expect(mockFrom).toHaveBeenCalledTimes(1);
+
+    d.resolve({ data: rawRow({ id, name: 'Eggs' }), error: null });
+    await adding;
+    await deleting;
+    expect(mockFrom).toHaveBeenCalledTimes(2);
+    expect(useGroceryStore.getState().items).toHaveLength(0);
+  });
+
+  it('keeps a still-saving item on the list when a reload lands first', async () => {
+    const d = deferredInsert();
+    mockFrom.mockImplementation((table: string) =>
+      mockFrom.mock.calls.length === 1 ? d.chain : table === 'grocery_items' ? ok([]) : ok(null)
+    );
+
+    const adding = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+    const id = useGroceryStore.getState().items[0].id;
+    await useGroceryStore.getState().load('house-1');
+
+    expect(useGroceryStore.getState().items.map((i) => i.id)).toEqual([id]);
+
+    d.resolve({ data: rawRow({ id, name: 'Eggs' }), error: null });
+    await adding;
+    expect(useGroceryStore.getState().items).toHaveLength(1);
+  });
+
+  it('keeps a saved item when an older reload finishes after the save', async () => {
+    let releaseLoad: (r: { data: unknown; error: unknown }) => void = () => {};
+    const loadResult = new Promise<{ data: unknown; error: unknown }>((r) => {
+      releaseLoad = r;
+    });
+    interface SlowLoad {
+      select: () => SlowLoad;
+      eq: () => SlowLoad;
+      order: () => Promise<{ data: unknown; error: unknown }>;
+    }
+    const slowLoad: SlowLoad = {
+      select: (): SlowLoad => slowLoad,
+      eq: (): SlowLoad => slowLoad,
+      order: (): Promise<{ data: unknown; error: unknown }> => loadResult,
+    };
+    const d = deferredInsert();
+    const realNow = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(realNow);
+    mockFrom.mockImplementation(() => (mockFrom.mock.calls.length === 1 ? slowLoad : d.chain));
+
+    try {
+      const loading = useGroceryStore.getState().load('house-1');
+      await Promise.resolve();
+      await Promise.resolve();
+      nowSpy.mockReturnValue(realNow + 50);
+      const adding = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+      const id = useGroceryStore.getState().items[0].id;
+      d.resolve({ data: rawRow({ id, name: 'Eggs' }), error: null });
+      await adding;
+
+      // The reload's query ran before the save, so it doesn't have the item.
+      releaseLoad({ data: [], error: null });
+      await loading;
+
+      expect(useGroceryStore.getState().items.map((i) => i.id)).toEqual([id]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('keeps an item whose save finishes while a reload that started after it is running', async () => {
+    let releaseLoad: (r: { data: unknown; error: unknown }) => void = () => {};
+    const loadResult = new Promise<{ data: unknown; error: unknown }>((r) => {
+      releaseLoad = r;
+    });
+    interface SlowLoad {
+      select: () => SlowLoad;
+      eq: () => SlowLoad;
+      order: () => Promise<{ data: unknown; error: unknown }>;
+    }
+    const slowLoad: SlowLoad = {
+      select: (): SlowLoad => slowLoad,
+      eq: (): SlowLoad => slowLoad,
+      order: (): Promise<{ data: unknown; error: unknown }> => loadResult,
+    };
+    const d = deferredInsert();
+    mockFrom.mockImplementation(() => (mockFrom.mock.calls.length === 1 ? d.chain : slowLoad));
+
+    const realNow = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(realNow);
+    try {
+      // Add first, then a reload starts a moment later while the save is running.
+      const adding = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+      const id = useGroceryStore.getState().items[0].id;
+      nowSpy.mockReturnValue(realNow + 50);
+      const loading = useGroceryStore.getState().load('house-1');
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // The save finishes, then the reload (which queried too early) lands.
+      d.resolve({ data: rawRow({ id, name: 'Eggs' }), error: null });
+      await adding;
+      releaseLoad({ data: [], error: null });
+      await loading;
+
+      expect(useGroceryStore.getState().items.map((i) => i.id)).toEqual([id]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('does not bring back a deleted item from a reload that fetched it before the delete', async () => {
+    seedItems({ id: 'item-1' });
+    let releaseLoad: (r: { data: unknown; error: unknown }) => void = () => {};
+    const loadResult = new Promise<{ data: unknown; error: unknown }>((r) => {
+      releaseLoad = r;
+    });
+    interface SlowLoad {
+      select: () => SlowLoad;
+      eq: () => SlowLoad;
+      order: () => Promise<{ data: unknown; error: unknown }>;
+    }
+    const slowLoad: SlowLoad = {
+      select: (): SlowLoad => slowLoad,
+      eq: (): SlowLoad => slowLoad,
+      order: (): Promise<{ data: unknown; error: unknown }> => loadResult,
+    };
+    mockFrom.mockImplementation(() => (mockFrom.mock.calls.length === 1 ? slowLoad : ok(null)));
+
+    const loading = useGroceryStore.getState().load('house-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    await useGroceryStore.getState().deleteItem('item-1');
+    releaseLoad({ data: [rawRow({ id: 'item-1' })], error: null });
+    await loading;
+
+    expect(useGroceryStore.getState().items).toHaveLength(0);
+  });
+
+  it("keeps a tap on a still-saving item when a reload brings the server's copy", async () => {
+    const d = deferredInsert();
+    let id = '';
+    mockFrom.mockImplementation((table: string) =>
+      mockFrom.mock.calls.length === 1
+        ? d.chain
+        : table === 'grocery_items'
+          ? ok([rawRow({ id, name: 'Eggs', quantity: '3', bought_count: 0 })])
+          : ok(null)
+    );
+
+    const adding = useGroceryStore.getState().addItem('Eggs', '3', 'user-1', HOUSE_UUID);
+    id = useGroceryStore.getState().items[0].id;
+    useGroceryStore.setState({
+      items: useGroceryStore.getState().items.map((i) => ({ ...i, boughtCount: 1 })),
+    });
+    await useGroceryStore.getState().load('house-1');
+
+    expect(useGroceryStore.getState().items).toHaveLength(1);
+    expect(useGroceryStore.getState().items[0].boughtCount).toBe(1);
+
+    d.resolve({ data: rawRow({ id, name: 'Eggs', quantity: '3' }), error: null });
+    await adding;
+  });
+
+  it('does not bring back an item whose save failed when its delete also fails', async () => {
+    const d = deferredInsert();
+    mockFrom.mockImplementation(() =>
+      mockFrom.mock.calls.length === 1 ? d.chain : fail('network')
+    );
+
+    const adding = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+    const id = useGroceryStore.getState().items[0].id;
+    const deleting = useGroceryStore.getState().deleteItem(id);
+
+    d.resolve({ data: null, error: { message: 'boom' } });
+    await expect(adding).rejects.toThrow();
+    await expect(deleting).rejects.toThrow();
+
+    expect(useGroceryStore.getState().items).toHaveLength(0);
+  });
+
+  it('ignores a late realtime echo while the delete is still running', async () => {
+    // Subscribe so the realtime INSERT handler is wired up.
+    mockFrom.mockReturnValue(ok([]));
+    await useGroceryStore.getState().load('house-1');
+
+    const d = deferredInsert();
+    let releaseDelete: (r: { data: unknown; error: unknown }) => void = () => {};
+    const deleteResult = new Promise<{ data: unknown; error: unknown }>((r) => {
+      releaseDelete = r;
+    });
+    const slowDelete = { delete: (): unknown => ({ eq: (): unknown => deleteResult }) };
+    mockFrom.mockReset();
+    mockFrom.mockImplementation(() => (mockFrom.mock.calls.length === 1 ? d.chain : slowDelete));
+    const realNow = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(realNow);
+
+    try {
+      const adding = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+      const id = useGroceryStore.getState().items[0].id;
+      const deleting = useGroceryStore.getState().deleteItem(id);
+
+      nowSpy.mockReturnValue(realNow + 6000);
+      d.resolve({ data: rawRow({ id, name: 'Eggs' }), error: null });
+      await adding;
+      await Promise.resolve();
+
+      // The insert's realtime echo arrives while the delete is still on its way.
+      capturedHandlers.insert?.({ new: rawRow({ id, name: 'Eggs' }) });
+      expect(useGroceryStore.getState().items).toHaveLength(0);
+
+      releaseDelete({ data: null, error: null });
+      await deleting;
+      expect(useGroceryStore.getState().items).toHaveLength(0);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('puts back only the deleted item when the delete fails, keeping newer items', async () => {
+    seedItems({ id: 'item-1', name: 'Milk' });
+    let releaseDelete: (r: { data: unknown; error: unknown }) => void = () => {};
+    const deleteResult = new Promise<{ data: unknown; error: unknown }>((r) => {
+      releaseDelete = r;
+    });
+    mockFrom.mockReturnValue({ delete: (): unknown => ({ eq: (): unknown => deleteResult }) });
+
+    const deleting = useGroceryStore.getState().deleteItem('item-1');
+    // Meanwhile a housemate's new item arrives.
+    useGroceryStore.setState({
+      items: [item({ id: 'item-2', name: 'Bread' }), ...useGroceryStore.getState().items],
+    });
+    releaseDelete({ data: null, error: { message: 'network' } });
+    await expect(deleting).rejects.toThrow();
+
+    expect(
+      useGroceryStore
+        .getState()
+        .items.map((i) => i.id)
+        .sort()
+    ).toEqual(['item-1', 'item-2']);
+  });
+
+  it('keeps a deleted item gone even when its save takes longer than 5 seconds', async () => {
+    const d = deferredInsert();
+    const del = ok(null);
+    mockFrom.mockImplementation(() => (mockFrom.mock.calls.length === 1 ? d.chain : del));
+    const realNow = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(realNow);
+
+    try {
+      const adding = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+      const id = useGroceryStore.getState().items[0].id;
+      const deleting = useGroceryStore.getState().deleteItem(id);
+
+      // The save answers 6 seconds later, after the normal 5-second delete guard.
+      nowSpy.mockReturnValue(realNow + 6000);
+      d.resolve({ data: rawRow({ id, name: 'Eggs' }), error: null });
+      await adding;
+      await deleting;
+
+      expect(useGroceryStore.getState().items).toHaveLength(0);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

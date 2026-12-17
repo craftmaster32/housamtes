@@ -8,6 +8,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { captureError } from '@lib/errorTracking';
 import { celebrate } from '@lib/celebrate';
 import { isCategoryKey, type CategoryKey } from '@utils/groceryCategory';
+import { newId } from '@utils/newId';
 
 const ACTIVE_RUN_KEY = 'grocery_active_run';
 const RUN_MAX_AGE_MS = 4 * 60 * 60 * 1000;
@@ -172,6 +173,27 @@ const _pendingChecked = new Map<string, boolean>();
 // never affected.
 const _recentlyDeleted = new Map<string, number>();
 const DELETE_TOMBSTONE_MS = 5000;
+// Items shown on the list before the server confirmed the insert (optimistic
+// add). Any write to such an item first waits for its insert to settle, so an
+// edit, tick or delete made in that moment can't hit a row that isn't there yet.
+const _pendingInserts = new Map<string, Promise<void>>();
+// When each item added on this device was added (ms). A reload that started
+// before that moment can't know about the item, so it keeps the local copy.
+const _localAddedAt = new Map<string, number>();
+// Items whose save failed: never put back on the list by a rollback.
+const _failedInserts = new Set<string>();
+// Items whose delete request hasn't finished yet. Their tombstone stays active
+// until it does, then gets a fresh 5-second window for late echoes.
+const _pendingDeletes = new Set<string>();
+
+/** Resolves once any in-flight inserts for these ids have finished (never rejects). */
+function whenSaved(ids: string | string[]): Promise<void> {
+  const list = (Array.isArray(ids) ? ids : [ids])
+    .map((id) => _pendingInserts.get(id))
+    .filter((p): p is Promise<void> => p !== undefined);
+  if (list.length === 0) return Promise.resolve();
+  return Promise.allSettled(list).then(() => undefined);
+}
 
 function tombstone(id: string): void {
   _recentlyDeleted.set(id, Date.now());
@@ -190,7 +212,13 @@ function tombstone(id: string): void {
 function isTombstoned(id: string): boolean {
   const at = _recentlyDeleted.get(id);
   if (at === undefined) return false;
-  if (Date.now() - at > DELETE_TOMBSTONE_MS) {
+  // Keep the tombstone while this row's insert is still saving: a slow save
+  // (over 5s) must not bring back an item the user already deleted.
+  if (
+    Date.now() - at > DELETE_TOMBSTONE_MS &&
+    !_pendingInserts.has(id) &&
+    !_pendingDeletes.has(id)
+  ) {
     _recentlyDeleted.delete(id);
     return false;
   }
@@ -214,11 +242,22 @@ function scheduleBoughtWrite(
         _pendingCounts.delete(id);
         return;
       }
-      void supabase
-        .from('grocery_items')
-        .update({ bought_count: latest.boughtCount, is_checked: latest.isChecked })
-        .eq('id', id)
-        .then(async ({ error }) => {
+      void whenSaved(id)
+        .then(() => {
+          // The item never saved and is already off the list: nothing to
+          // update, and no "list finished" celebration for it.
+          if (_failedInserts.has(id)) {
+            _pendingCounts.delete(id);
+            return null;
+          }
+          return supabase
+            .from('grocery_items')
+            .update({ bought_count: latest.boughtCount, is_checked: latest.isChecked })
+            .eq('id', id);
+        })
+        .then(async (res) => {
+          if (!res) return;
+          const { error } = res;
           if (!error) {
             if (justChecked && latest.isChecked && get().items.every((i) => i.isChecked)) {
               celebrate('grocery');
@@ -396,6 +435,14 @@ export const useGroceryStore = create<GroceryStore>()(
           }
 
           const versionAtStart = get().clearVersion;
+          const loadStartedAt = Date.now();
+          // Items still saving when this query starts may be missing from its
+          // result even if their save finishes before the result is applied.
+          const pendingAtStart = new Set(_pendingInserts.keys());
+          // Forget add times too old to matter for any reload still running.
+          _localAddedAt.forEach((at, itemId) => {
+            if (loadStartedAt - at > 60_000) _localAddedAt.delete(itemId);
+          });
           const { data, error } = await supabase
             .from('grocery_items')
             .select('*')
@@ -412,8 +459,27 @@ export const useGroceryStore = create<GroceryStore>()(
           const cleared = get().clearVersion !== versionAtStart;
           // A newer load (or unsubscribe) superseded this one — drop its result.
           if (seq !== _loadSeq) return;
+          // Never bring back a row deleted on this device while the query ran.
+          const base = (cleared ? fetchedItems.filter((i) => !i.isChecked) : fetchedItems).filter(
+            (i) => !isTombstoned(i.id)
+          );
+          // Items added on this device while this reload was running (or still
+          // saving) may be missing from — or older in — what it fetched. Keep the
+          // local copy of each, so a new item never vanishes and a tap made on it
+          // isn't rolled back. Deleted items stay deleted.
+          const keepLocal = get().items.filter(
+            (i) =>
+              !isTombstoned(i.id) &&
+              (_pendingInserts.has(i.id) ||
+                pendingAtStart.has(i.id) ||
+                (_localAddedAt.get(i.id) ?? 0) >= loadStartedAt)
+          );
+          const localIds = new Set(keepLocal.map((i) => i.id));
           set({
-            items: cleared ? fetchedItems.filter((i) => !i.isChecked) : fetchedItems,
+            items:
+              keepLocal.length > 0
+                ? [...keepLocal, ...base.filter((i) => !localIds.has(i.id))]
+                : base,
             isLoading: false,
             error: null,
           });
@@ -573,30 +639,82 @@ export const useGroceryStore = create<GroceryStore>()(
         const draftExpiresAt = isDraft
           ? new Date(Date.now() + DRAFT_EXPIRES_MS).toISOString()
           : null;
-        const { data, error } = await supabase
-          .from('grocery_items')
-          .insert({
-            house_id: houseId,
-            name,
-            quantity,
-            added_by: addedByUserId,
-            is_personal: isPersonal,
-            is_draft: isDraft,
-            ...(trimmedComment ? { comment: trimmedComment } : {}),
-            ...(draftExpiresAt ? { draft_expires_at: draftExpiresAt } : {}),
+        // Show the item straight away with an id made here, then save it with
+        // that same id. The list doesn't wait on the server round trip; if the
+        // save fails the item is taken back off and the caller gets an error.
+        const id = newId();
+        const optimistic: GroceryItem = {
+          id,
+          name,
+          quantity,
+          boughtCount: 0,
+          addedBy: addedByUserId,
+          isChecked: false,
+          createdAt: new Date().toISOString(),
+          isPersonal,
+          isDraft,
+          comment: trimmedComment || undefined,
+          draftExpiresAt: draftExpiresAt ?? undefined,
+        };
+        set({ items: [optimistic, ...get().items] });
+        _localAddedAt.set(id, Date.now());
+
+        let settle: () => void = () => {};
+        _pendingInserts.set(
+          id,
+          new Promise<void>((resolve) => {
+            settle = resolve;
           })
-          .select()
-          .single();
-        if (error) {
-          captureError(error, { context: 'add-grocery', houseId });
-          throw new Error('Could not add the item. Please try again.');
+        );
+        try {
+          const { data, error } = await supabase
+            .from('grocery_items')
+            .insert({
+              id,
+              house_id: houseId,
+              name,
+              quantity,
+              added_by: addedByUserId,
+              is_personal: isPersonal,
+              is_draft: isDraft,
+              ...(trimmedComment ? { comment: trimmedComment } : {}),
+              ...(draftExpiresAt ? { draft_expires_at: draftExpiresAt } : {}),
+            })
+            .select()
+            .single();
+          if (error || !data) {
+            _failedInserts.add(id);
+            _localAddedAt.delete(id);
+            set({ items: get().items.filter((i) => i.id !== id) });
+            captureError(error, { context: 'add-grocery', houseId });
+            throw new Error('Could not add the item. Please try again.');
+          }
+          // Removed (deleted / cleared) while saving — leave it gone.
+          if (isTombstoned(id)) return;
+          const saved = mapItem(data as Record<string, unknown>);
+          const current = get().items;
+          const local = current.find((i) => i.id === id);
+          if (!local) {
+            // A reload landed mid-save and dropped the row — put it back.
+            set({ items: [saved, ...current] });
+            return;
+          }
+          // Keep any edits made while saving (tick, count, note, category);
+          // take the server's timestamps.
+          set({
+            items: current.map((i) =>
+              i.id === id ? { ...i, createdAt: saved.createdAt ?? i.createdAt } : i
+            ),
+          });
+        } finally {
+          _pendingInserts.delete(id);
+          settle();
         }
-        const item: GroceryItem = mapItem(data as Record<string, unknown>);
-        set({ items: [item, ...get().items] });
       },
 
       addComment: async (id, comment): Promise<void> => {
         try {
+          await whenSaved(id);
           const { error } = await supabase.from('grocery_items').update({ comment }).eq('id', id);
           if (error) throw error;
           set({ items: get().items.map((i) => (i.id === id ? { ...i, comment } : i)) });
@@ -608,6 +726,7 @@ export const useGroceryStore = create<GroceryStore>()(
 
       setCategory: async (id, category): Promise<void> => {
         try {
+          await whenSaved(id);
           const { error } = await supabase.from('grocery_items').update({ category }).eq('id', id);
           if (error) throw error;
           set({
@@ -634,6 +753,7 @@ export const useGroceryStore = create<GroceryStore>()(
           const capped = Math.min(bought, n);
           return { boughtCount: capped, isChecked: capped >= n };
         };
+        await whenSaved(id);
         const before = get().items.find((i) => i.id === id);
         const fields = before ? derive(before) : null;
         const { error } = await supabase
@@ -661,6 +781,13 @@ export const useGroceryStore = create<GroceryStore>()(
         const newChecked = !item.isChecked;
         _pendingChecked.set(id, newChecked);
         set({ items: get().items.map((i) => (i.id === id ? { ...i, isChecked: newChecked } : i)) });
+        await whenSaved(id);
+        if (_failedInserts.has(id)) {
+          // The item never saved and is already off the list: nothing to update,
+          // and no "list finished" celebration for it.
+          if (_pendingChecked.get(id) === newChecked) _pendingChecked.delete(id);
+          return;
+        }
         const { error } = await supabase
           .from('grocery_items')
           .update({ is_checked: newChecked })
@@ -739,15 +866,29 @@ export const useGroceryStore = create<GroceryStore>()(
         const prevItems = get().items;
         // Tombstone so an in-flight realtime echo can't re-add the row we remove.
         tombstone(id);
+        _pendingDeletes.add(id);
+        const removed = prevItems.find((i) => i.id === id);
         set({ items: prevItems.filter((i) => i.id !== id) });
-        const { error } = await supabase.from('grocery_items').delete().eq('id', id);
+        let error: unknown = null;
+        try {
+          await whenSaved(id);
+          ({ error } = await supabase.from('grocery_items').delete().eq('id', id));
+        } finally {
+          _pendingDeletes.delete(id);
+        }
         if (error) {
-          // The row still exists — lift the tombstone and restore it.
+          // The row still exists — lift the tombstone and put just this item back
+          // (unless its save had failed, so it never existed on the server).
           _recentlyDeleted.delete(id);
-          set({ items: prevItems });
+          const current = get().items;
+          if (removed && !_failedInserts.has(id) && !current.some((i) => i.id === id)) {
+            set({ items: [removed, ...current] });
+          }
           captureError(error, { context: 'delete-grocery-item', id });
           throw new Error('Could not delete the item. Please try again.');
         }
+        // Start the late-echo window from when the delete actually landed.
+        _recentlyDeleted.set(id, Date.now());
       },
 
       clearChecked: async (houseId: string): Promise<void> => {
@@ -760,18 +901,26 @@ export const useGroceryStore = create<GroceryStore>()(
         // Tombstone up front so a realtime echo already in flight for one of these
         // rows can't re-add it at the top of the list while the delete lands.
         removedIds.forEach(tombstone);
+        removedIds.forEach((rid) => _pendingDeletes.add(rid));
         try {
           set({ items: prevItems.filter((i) => !i.isChecked) });
+          await whenSaved(removedIds);
           // Delete by specific IDs, not by is_checked flag — avoids a race where
           // toggleItem's DB update hasn't committed yet so is_checked is still false
           // in the DB at the moment clearChecked runs.
           const { error } = await supabase.from('grocery_items').delete().in('id', removedIds);
+          removedIds.forEach((rid) => _pendingDeletes.delete(rid));
           if (error) throw error;
+          const landedAt = Date.now();
+          removedIds.forEach((rid) => _recentlyDeleted.set(rid, landedAt));
           // Increment clearVersion and re-apply. Any load() whose fetch started before
           // this delete will see the version mismatch and filter checked items from its
           // stale result, regardless of which async operation completes last.
+          // Only the rows this clear picked. An item checked after that (while we
+          // waited on a save) was not deleted, so it has to stay on the list.
+          const removedSet = new Set(removedIds);
           set({
-            items: get().items.filter((i) => !i.isChecked),
+            items: get().items.filter((i) => !removedSet.has(i.id)),
             clearVersion: get().clearVersion + 1,
           });
         } catch (err) {
@@ -779,9 +928,14 @@ export const useGroceryStore = create<GroceryStore>()(
           // prevItems snapshot — a concurrent load() may have added new items.
           const currentItems = get().items;
           const currentIds = new Set(currentItems.map((i) => i.id));
-          const toRestore = removedItems.filter((i) => !currentIds.has(i.id));
+          const toRestore = removedItems.filter(
+            (i) => !currentIds.has(i.id) && !_failedInserts.has(i.id)
+          );
           // The delete failed — these rows still exist, so lift their tombstones.
-          removedIds.forEach((id) => _recentlyDeleted.delete(id));
+          removedIds.forEach((id) => {
+            _pendingDeletes.delete(id);
+            _recentlyDeleted.delete(id);
+          });
           set({ items: [...currentItems, ...toRestore] });
           captureError(err, { context: 'clear-checked-grocery', houseId: parsedHouseId.data });
           throw new Error('Could not clear checked items. Please try again.');
@@ -794,6 +948,7 @@ export const useGroceryStore = create<GroceryStore>()(
           .map((i) => i.id);
         if (draftIds.length === 0) return;
         try {
+          await whenSaved(draftIds);
           const { error } = await supabase
             .from('grocery_items')
             .update({ is_personal: false, is_draft: false, draft_expires_at: null })
@@ -845,6 +1000,7 @@ export const useGroceryStore = create<GroceryStore>()(
           .map((i) => i.id);
         if (draftIds.length === 0) return;
         try {
+          await whenSaved(draftIds);
           const { error } = await supabase
             .from('grocery_items')
             .update({ is_personal: true, is_draft: false, draft_expires_at: null })

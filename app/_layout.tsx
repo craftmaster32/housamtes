@@ -1,12 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {
-  View,
-  StyleSheet,
-  PanResponder,
-  AppState,
-  InteractionManager,
-  Platform,
-} from 'react-native';
+import { View, StyleSheet, PanResponder, AppState, Platform } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import * as Linking from 'expo-linking';
 import { initErrorTracking } from '@lib/errorTracking';
@@ -50,6 +43,7 @@ import { useLanguageStore } from '@stores/languageStore';
 import { useBadgeStore } from '@stores/badgeStore';
 import { goBack } from '@stores/navigationStore';
 import { registerWebPush } from '@lib/webPush';
+import { loadInWaves } from '@lib/loadInWaves';
 
 initErrorTracking();
 
@@ -404,28 +398,33 @@ export default function RootLayout(): React.JSX.Element | null {
 
   useEffect(() => {
     if (!houseId) return;
-    loadHousemates(houseId);
-    loadBills(houseId);
-    loadRecurringBills(houseId);
-    loadSettlementPayments(houseId);
-
-    const deferred = InteractionManager.runAfterInteractions(() => {
-      loadParking(houseId);
-      loadAppliances(houseId);
-      loadGrocery(houseId);
-      loadEvents(houseId);
-      loadAnnouncements(houseId);
-      loadMaintenance(houseId);
-      loadVoting(houseId);
-      loadCondition(houseId);
-      loadTasks(houseId);
-      if (user?.id) {
-        loadNotificationPrefs(user.id, houseId);
-        registerWebPush(user.id, houseId);
+    // Wave 1: what the home and grocery screens show first.
+    // Wave 2: everything else, once wave 1 is in.
+    const cancelWaves = loadInWaves(
+      () => [
+        loadHousemates(houseId),
+        loadBills(houseId),
+        loadGrocery(houseId),
+        loadParking(houseId),
+        loadTasks(houseId),
+      ],
+      () => {
+        loadRecurringBills(houseId);
+        loadSettlementPayments(houseId);
+        loadAppliances(houseId);
+        loadEvents(houseId);
+        loadAnnouncements(houseId);
+        loadMaintenance(houseId);
+        loadVoting(houseId);
+        loadCondition(houseId);
+        if (user?.id) {
+          loadNotificationPrefs(user.id, houseId);
+          registerWebPush(user.id, houseId);
+        }
       }
-    });
+    );
     return (): void => {
-      deferred.cancel();
+      cancelWaves();
       useHousematesStore.getState().unsubscribe();
       useBillsStore.getState().unsubscribe();
       useRecurringBillsStore.getState().unsubscribe();
@@ -466,9 +465,7 @@ export default function RootLayout(): React.JSX.Element | null {
   // work that makes returning to the app feel slow. Only do the full refresh
   // once the app has actually been away longer than FOREGROUND_REFRESH_MS.
   const backgroundedAt = useRef<number | null>(null);
-  const foregroundDeferred = useRef<ReturnType<
-    typeof InteractionManager.runAfterInteractions
-  > | null>(null);
+  const cancelForegroundWaves = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!houseId) return;
     const sub = AppState.addEventListener('change', (state) => {
@@ -479,29 +476,34 @@ export default function RootLayout(): React.JSX.Element | null {
         backgroundedAt.current = null;
         if (away !== null && Date.now() - away < FOREGROUND_REFRESH_MS) return;
 
-        loadHousemates(houseId);
-        loadBills(houseId);
-        loadRecurringBills(houseId);
-        loadSettlementPayments(houseId);
-        foregroundDeferred.current?.cancel();
-        foregroundDeferred.current = InteractionManager.runAfterInteractions(() => {
-          loadParking(houseId);
-          loadAppliances(houseId);
-          loadGrocery(houseId);
-          loadEvents(houseId);
-          loadAnnouncements(houseId);
-          loadMaintenance(houseId);
-          loadVoting(houseId);
-          loadCondition(houseId);
-          loadTasks(houseId);
-        });
+        cancelForegroundWaves.current?.();
+        cancelForegroundWaves.current = loadInWaves(
+          () => [
+            loadHousemates(houseId),
+            loadBills(houseId),
+            loadGrocery(houseId),
+            loadParking(houseId),
+            loadTasks(houseId),
+          ],
+          () => {
+            loadRecurringBills(houseId);
+            loadSettlementPayments(houseId);
+            loadAppliances(houseId);
+            loadEvents(houseId);
+            loadAnnouncements(houseId);
+            loadMaintenance(houseId);
+            loadVoting(houseId);
+            loadCondition(houseId);
+          }
+        );
       } else if (backgroundedAt.current === null) {
         // Left the foreground ('background' or 'inactive') — stamp when.
         backgroundedAt.current = Date.now();
       }
     });
     return (): void => {
-      foregroundDeferred.current?.cancel();
+      cancelForegroundWaves.current?.();
+      cancelForegroundWaves.current = null;
       sub.remove();
     };
   }, [

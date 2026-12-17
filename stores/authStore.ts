@@ -272,7 +272,8 @@ export const useAuthStore = create<AuthStore>()(
               const [profile, memberData, consentOk] = await Promise.all([
                 fetchProfile(
                   session.user.id,
-                  session.user.user_metadata as Record<string, unknown>
+                  session.user.user_metadata as Record<string, unknown>,
+                  { deferPhotos: true }
                 ),
                 fetchMemberData(session.user.id),
                 hasCurrentConsent(session.user.id),
@@ -289,6 +290,7 @@ export const useAuthStore = create<AuthStore>()(
                 needsTermsAcceptance: !consentOk,
                 error: null,
               });
+              void hydrateProfilePhotos(session.user.id);
               if (memberData.houseId) {
                 registerPushToken(session.user.id, memberData.houseId);
                 registerWebPush(session.user.id, memberData.houseId);
@@ -368,7 +370,9 @@ export const useAuthStore = create<AuthStore>()(
           }
           if (session?.user) {
             const [profile, memberData, consentOk] = await Promise.all([
-              fetchProfile(session.user.id, session.user.user_metadata as Record<string, unknown>),
+              fetchProfile(session.user.id, session.user.user_metadata as Record<string, unknown>, {
+                deferPhotos: true,
+              }),
               fetchMemberData(session.user.id),
               hasCurrentConsent(session.user.id),
             ]);
@@ -383,6 +387,7 @@ export const useAuthStore = create<AuthStore>()(
               needsTermsAcceptance: !consentOk,
               isLoading: false,
             });
+            void hydrateProfilePhotos(session.user.id);
             if (memberData.houseId) {
               registerPushToken(session.user.id, memberData.houseId);
               registerWebPush(session.user.id, memberData.houseId);
@@ -553,7 +558,9 @@ export const useAuthStore = create<AuthStore>()(
           if (error) throw error;
           if (data.user) {
             const [profile, memberData, consentOk] = await Promise.all([
-              fetchProfile(data.user.id, data.user.user_metadata as Record<string, unknown>),
+              fetchProfile(data.user.id, data.user.user_metadata as Record<string, unknown>, {
+                deferPhotos: true,
+              }),
               fetchMemberData(data.user.id),
               hasCurrentConsent(data.user.id),
             ]);
@@ -572,6 +579,7 @@ export const useAuthStore = create<AuthStore>()(
               pendingSignupName: null,
               pendingSignupAvatarColor: null,
             });
+            void hydrateProfilePhotos(data.user.id);
             if (memberData.houseId) {
               registerPushToken(data.user.id, memberData.houseId);
               registerWebPush(data.user.id, memberData.houseId);
@@ -698,6 +706,7 @@ export const useAuthStore = create<AuthStore>()(
         if (!user) return;
         await supabase.storage.from('profiles').remove([`${user.id}/avatar`]);
         await supabase.from('profiles').update({ avatar_url: null }).eq('id', user.id);
+        forgetSignedPhoto(user.id, 'avatar');
         set((s) => ({ profile: s.profile ? { ...s.profile, avatarUrl: undefined } : s.profile }));
       },
 
@@ -738,6 +747,7 @@ export const useAuthStore = create<AuthStore>()(
         if (!user) return;
         await supabase.storage.from('profiles').remove([`${user.id}/cover`]);
         await supabase.from('profiles').update({ cover_url: null }).eq('id', user.id);
+        forgetSignedPhoto(user.id, 'cover');
         set((s) => ({ profile: s.profile ? { ...s.profile, coverUrl: undefined } : s.profile }));
       },
 
@@ -961,9 +971,88 @@ async function hasCurrentConsent(userId: string): Promise<boolean> {
   }
 }
 
+// Which photos a user has, from their latest deferred profile fetch, keyed by
+// user id. Every caller that stores a deferred profile runs hydrateProfilePhotos()
+// after it, so overlapping loads (start-up and a sign-in event) each fill the
+// photo back in instead of the later one wiping it.
+const pendingProfilePhotos = new Map<string, { avatar: boolean; cover: boolean }>();
+// Signed photo links made this session, so a repeat load shows the photo at once.
+const signedPhotoCache = new Map<string, { avatarUrl?: string; coverUrl?: string }>();
+
+// Bumped when a photo is removed, so a signing request that started before the
+// removal can't put the old photo back when it finishes.
+const photoGeneration = new Map<string, number>();
+const photoGen = (userId: string, kind: 'avatar' | 'cover'): number =>
+  photoGeneration.get(`${userId}:${kind}`) ?? 0;
+
+/** Drops a removed photo from the session cache so it can't be shown again. */
+function forgetSignedPhoto(userId: string, kind: 'avatar' | 'cover'): void {
+  photoGeneration.set(`${userId}:${kind}`, photoGen(userId, kind) + 1);
+  const pending = pendingProfilePhotos.get(userId);
+  if (pending) pendingProfilePhotos.set(userId, { ...pending, [kind]: false });
+  const cached = signedPhotoCache.get(userId);
+  if (!cached) return;
+  const next = { ...cached };
+  if (kind === 'avatar') delete next.avatarUrl;
+  else delete next.coverUrl;
+  signedPhotoCache.set(userId, next);
+}
+
+/**
+ * Signs the profile photo URLs that fetchProfile({ deferPhotos: true }) skipped
+ * and patches them into the stored profile. Runs after the profile is already in
+ * the store, so the app opens one server round trip sooner and the photo
+ * appears a moment later.
+ */
+async function hydrateProfilePhotos(userId: string): Promise<void> {
+  const pending = pendingProfilePhotos.get(userId);
+  if (!pending || (!pending.avatar && !pending.cover)) return;
+  const avatarGen = photoGen(userId, 'avatar');
+  const coverGen = photoGen(userId, 'cover');
+  try {
+    const [avatarSigned, coverSigned] = await Promise.all([
+      pending.avatar
+        ? supabase.storage.from('profiles').createSignedUrl(`${userId}/avatar`, 60 * 60 * 24 * 365)
+        : Promise.resolve(null),
+      pending.cover
+        ? supabase.storage.from('profiles').createSignedUrl(`${userId}/cover`, 60 * 60 * 24 * 365)
+        : Promise.resolve(null),
+    ]);
+    if (avatarSigned?.error) {
+      captureError(avatarSigned.error, { context: 'fetch-profile-avatar-url', userId });
+    }
+    if (coverSigned?.error) {
+      captureError(coverSigned.error, { context: 'fetch-profile-cover-url', userId });
+    }
+    // Skip a photo that was removed while its link was being made.
+    const avatarUrl =
+      photoGen(userId, 'avatar') === avatarGen ? avatarSigned?.data?.signedUrl : undefined;
+    const coverUrl =
+      photoGen(userId, 'cover') === coverGen ? coverSigned?.data?.signedUrl : undefined;
+    signedPhotoCache.set(userId, {
+      ...signedPhotoCache.get(userId),
+      ...(avatarUrl ? { avatarUrl } : {}),
+      ...(coverUrl ? { coverUrl } : {}),
+    });
+    const current = useAuthStore.getState().profile;
+    // Signed out or switched account meanwhile — drop the result.
+    if (!current || current.id !== userId) return;
+    useAuthStore.setState({
+      profile: {
+        ...current,
+        avatarUrl: avatarUrl ?? current.avatarUrl,
+        coverUrl: coverUrl ?? current.coverUrl,
+      },
+    });
+  } catch (err) {
+    captureError(err, { context: 'hydrate-profile-photos', userId });
+  }
+}
+
 async function fetchProfile(
   userId: string,
-  userMeta?: Record<string, unknown>
+  userMeta?: Record<string, unknown>,
+  opts: { deferPhotos?: boolean } = {}
 ): Promise<Profile | null> {
   try {
     const { data } = await supabase
@@ -971,6 +1060,21 @@ async function fetchProfile(
       .select('id, name, avatar_color, avatar_url, cover_url')
       .eq('id', userId)
       .maybeSingle();
+
+    if (data && opts.deferPhotos) {
+      // Return the profile now; hydrateProfilePhotos() signs the photo URLs once
+      // the caller has stored it, so app start isn't held up by the extra call.
+      const photos = { avatar: !!data.avatar_url, cover: !!data.cover_url };
+      pendingProfilePhotos.set(userId, photos);
+      const cached = signedPhotoCache.get(userId);
+      return {
+        id: data.id,
+        name: data.name,
+        avatarColor: data.avatar_color,
+        avatarUrl: photos.avatar ? cached?.avatarUrl : undefined,
+        coverUrl: photos.cover ? cached?.coverUrl : undefined,
+      };
+    }
 
     if (data) {
       // Generate fresh signed URLs so photos work regardless of bucket public flag.
@@ -1010,30 +1114,48 @@ async function fetchProfile(
   }
 }
 
+interface MemberRow {
+  house_id: string | null;
+  role: string | null;
+  permissions: unknown;
+  /** Embedded house (null when the house row no longer exists). */
+  houses?: { id: string } | { id: string }[] | null;
+}
+
 async function fetchMemberData(
   userId: string
 ): Promise<{ houseId: string | null; role: MemberRole | null; permissions: MemberPermissions }> {
   // Order by joined_at DESC so the most recently joined house wins when a user
   // belongs to multiple houses (e.g. left one and joined another).
+  // The embedded `houses(id)` checks the house still exists in the same
+  // request, instead of a second round trip before the app can start loading.
   const { data, error } = await supabase
     .from('house_members')
-    .select('house_id, role, permissions')
+    .select('house_id, role, permissions, houses(id)')
     .eq('user_id', userId)
     .order('joined_at', { ascending: false })
     .limit(1);
 
-  const row = data?.[0];
+  const row = data?.[0] as MemberRow | undefined;
 
   if (!error && row?.house_id) {
     // Verify the house still exists — a stale house_members row (e.g. from a
     // deleted test house) would otherwise put the user into a nameless ghost house.
-    const { data: houseCheck } = await supabase
-      .from('houses')
-      .select('id')
-      .eq('id', row.house_id)
-      .maybeSingle();
+    // `houses` comes back null when the house row is gone.
+    let houseExists: boolean;
+    if (row.houses !== undefined) {
+      houseExists = row.houses !== null;
+    } else {
+      // Response without the embed — fall back to a direct check.
+      const { data: houseCheck } = await supabase
+        .from('houses')
+        .select('id')
+        .eq('id', row.house_id)
+        .maybeSingle();
+      houseExists = !!houseCheck;
+    }
 
-    if (!houseCheck) {
+    if (!houseExists) {
       // Ghost house — delete the stale membership and clear cache so the user
       // lands on house-setup instead of a broken dashboard.
       await supabase
