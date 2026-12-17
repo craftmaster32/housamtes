@@ -51,7 +51,8 @@ export function ReminderPromptBanner({
 
   if (!displayName) return null;
 
-  // A pink paper strip, like the reminder tag clipped to the bag.
+  // A green paper strip: the item was added successfully. Green (not the pink
+  // reminder-tag colour) so it never reads as an error.
   return (
     <Animated.View
       style={[s.banner, { opacity }]}
@@ -84,8 +85,11 @@ export function ReminderPromptBanner({
   );
 }
 
-const TAG = '#F6D8D2';
-const TAG_INK = '#8E2F28';
+// Success green paper (same green as the notes palette). Ink is 6:1 on it and
+// the Set link 6:1 too, both above the 4.5:1 WCAG AA minimum.
+const TAG = '#DCEBD3';
+const TAG_INK = '#24603A';
+const SET_INK = '#2952A0';
 
 function makeStyles(): ReturnType<typeof StyleSheet.create> {
   return StyleSheet.create({
@@ -107,7 +111,7 @@ function makeStyles(): ReturnType<typeof StyleSheet.create> {
     },
     text: { flex: 1, fontSize: mf(13.5), ...font.semibold, color: TAG_INK },
     setBtn: { minHeight: 44, minWidth: 44, justifyContent: 'center', paddingHorizontal: ms(4) },
-    setBtnText: { fontSize: mf(19), color: '#3B6FBF' },
+    setBtnText: { fontSize: mf(19), color: SET_INK },
     dismissBtn: { minHeight: 44, minWidth: 40, justifyContent: 'center', alignItems: 'center' },
   });
 }
