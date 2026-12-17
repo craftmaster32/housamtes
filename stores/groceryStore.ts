@@ -182,6 +182,9 @@ const _pendingInserts = new Map<string, Promise<void>>();
 const _localAddedAt = new Map<string, number>();
 // Items whose save failed: never put back on the list by a rollback.
 const _failedInserts = new Set<string>();
+// Items whose delete request hasn't finished yet. Their tombstone stays active
+// until it does, then gets a fresh 5-second window for late echoes.
+const _pendingDeletes = new Set<string>();
 
 /** Resolves once any in-flight inserts for these ids have finished (never rejects). */
 function whenSaved(ids: string | string[]): Promise<void> {
@@ -211,7 +214,11 @@ function isTombstoned(id: string): boolean {
   if (at === undefined) return false;
   // Keep the tombstone while this row's insert is still saving: a slow save
   // (over 5s) must not bring back an item the user already deleted.
-  if (Date.now() - at > DELETE_TOMBSTONE_MS && !_pendingInserts.has(id)) {
+  if (
+    Date.now() - at > DELETE_TOMBSTONE_MS &&
+    !_pendingInserts.has(id) &&
+    !_pendingDeletes.has(id)
+  ) {
     _recentlyDeleted.delete(id);
     return false;
   }
@@ -845,17 +852,29 @@ export const useGroceryStore = create<GroceryStore>()(
         const prevItems = get().items;
         // Tombstone so an in-flight realtime echo can't re-add the row we remove.
         tombstone(id);
+        _pendingDeletes.add(id);
+        const removed = prevItems.find((i) => i.id === id);
         set({ items: prevItems.filter((i) => i.id !== id) });
-        await whenSaved(id);
-        const { error } = await supabase.from('grocery_items').delete().eq('id', id);
+        let error: unknown = null;
+        try {
+          await whenSaved(id);
+          ({ error } = await supabase.from('grocery_items').delete().eq('id', id));
+        } finally {
+          _pendingDeletes.delete(id);
+        }
         if (error) {
-          // The row still exists — lift the tombstone and restore it (unless its
-          // save had failed, so it never existed on the server).
+          // The row still exists — lift the tombstone and put just this item back
+          // (unless its save had failed, so it never existed on the server).
           _recentlyDeleted.delete(id);
-          set({ items: prevItems.filter((i) => !_failedInserts.has(i.id)) });
+          const current = get().items;
+          if (removed && !_failedInserts.has(id) && !current.some((i) => i.id === id)) {
+            set({ items: [removed, ...current] });
+          }
           captureError(error, { context: 'delete-grocery-item', id });
           throw new Error('Could not delete the item. Please try again.');
         }
+        // Start the late-echo window from when the delete actually landed.
+        _recentlyDeleted.set(id, Date.now());
       },
 
       clearChecked: async (houseId: string): Promise<void> => {
@@ -868,6 +887,7 @@ export const useGroceryStore = create<GroceryStore>()(
         // Tombstone up front so a realtime echo already in flight for one of these
         // rows can't re-add it at the top of the list while the delete lands.
         removedIds.forEach(tombstone);
+        removedIds.forEach((rid) => _pendingDeletes.add(rid));
         try {
           set({ items: prevItems.filter((i) => !i.isChecked) });
           await whenSaved(removedIds);
@@ -875,7 +895,10 @@ export const useGroceryStore = create<GroceryStore>()(
           // toggleItem's DB update hasn't committed yet so is_checked is still false
           // in the DB at the moment clearChecked runs.
           const { error } = await supabase.from('grocery_items').delete().in('id', removedIds);
+          removedIds.forEach((rid) => _pendingDeletes.delete(rid));
           if (error) throw error;
+          const landedAt = Date.now();
+          removedIds.forEach((rid) => _recentlyDeleted.set(rid, landedAt));
           // Increment clearVersion and re-apply. Any load() whose fetch started before
           // this delete will see the version mismatch and filter checked items from its
           // stale result, regardless of which async operation completes last.
@@ -892,7 +915,10 @@ export const useGroceryStore = create<GroceryStore>()(
             (i) => !currentIds.has(i.id) && !_failedInserts.has(i.id)
           );
           // The delete failed — these rows still exist, so lift their tombstones.
-          removedIds.forEach((id) => _recentlyDeleted.delete(id));
+          removedIds.forEach((id) => {
+            _pendingDeletes.delete(id);
+            _recentlyDeleted.delete(id);
+          });
           set({ items: [...currentItems, ...toRestore] });
           captureError(err, { context: 'clear-checked-grocery', houseId: parsedHouseId.data });
           throw new Error('Could not clear checked items. Please try again.');

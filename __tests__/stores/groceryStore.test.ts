@@ -1554,6 +1554,68 @@ describe('addItem', () => {
     expect(useGroceryStore.getState().items).toHaveLength(0);
   });
 
+  it('ignores a late realtime echo while the delete is still running', async () => {
+    // Subscribe so the realtime INSERT handler is wired up.
+    mockFrom.mockReturnValue(ok([]));
+    await useGroceryStore.getState().load('house-1');
+
+    const d = deferredInsert();
+    let releaseDelete: (r: { data: unknown; error: unknown }) => void = () => {};
+    const deleteResult = new Promise<{ data: unknown; error: unknown }>((r) => {
+      releaseDelete = r;
+    });
+    const slowDelete = { delete: (): unknown => ({ eq: (): unknown => deleteResult }) };
+    mockFrom.mockReset();
+    mockFrom.mockImplementation(() => (mockFrom.mock.calls.length === 1 ? d.chain : slowDelete));
+    const realNow = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(realNow);
+
+    try {
+      const adding = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+      const id = useGroceryStore.getState().items[0].id;
+      const deleting = useGroceryStore.getState().deleteItem(id);
+
+      nowSpy.mockReturnValue(realNow + 6000);
+      d.resolve({ data: rawRow({ id, name: 'Eggs' }), error: null });
+      await adding;
+      await Promise.resolve();
+
+      // The insert's realtime echo arrives while the delete is still on its way.
+      capturedHandlers.insert?.({ new: rawRow({ id, name: 'Eggs' }) });
+      expect(useGroceryStore.getState().items).toHaveLength(0);
+
+      releaseDelete({ data: null, error: null });
+      await deleting;
+      expect(useGroceryStore.getState().items).toHaveLength(0);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('puts back only the deleted item when the delete fails, keeping newer items', async () => {
+    seedItems({ id: 'item-1', name: 'Milk' });
+    let releaseDelete: (r: { data: unknown; error: unknown }) => void = () => {};
+    const deleteResult = new Promise<{ data: unknown; error: unknown }>((r) => {
+      releaseDelete = r;
+    });
+    mockFrom.mockReturnValue({ delete: (): unknown => ({ eq: (): unknown => deleteResult }) });
+
+    const deleting = useGroceryStore.getState().deleteItem('item-1');
+    // Meanwhile a housemate's new item arrives.
+    useGroceryStore.setState({
+      items: [item({ id: 'item-2', name: 'Bread' }), ...useGroceryStore.getState().items],
+    });
+    releaseDelete({ data: null, error: { message: 'network' } });
+    await expect(deleting).rejects.toThrow();
+
+    expect(
+      useGroceryStore
+        .getState()
+        .items.map((i) => i.id)
+        .sort()
+    ).toEqual(['item-1', 'item-2']);
+  });
+
   it('keeps a deleted item gone even when its save takes longer than 5 seconds', async () => {
     const d = deferredInsert();
     const del = ok(null);
