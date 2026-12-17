@@ -207,13 +207,14 @@ interface ExpenseCategoriesStore {
   clearError: () => void;
 }
 
-// In-flight category loads per house, so simultaneous callers share one request.
-const _loadInFlight = new Map<string, Promise<void>>();
-
 export const useExpenseCategoriesStore = create<ExpenseCategoriesStore>()(
   devtools(
-    (set, get) => {
-      const loadNow = async (houseId: string): Promise<void> => {
+    (set, get) => ({
+      categories: [],
+      isLoading: false,
+      error: null,
+
+      load: async (houseId: string): Promise<void> => {
         if (houseId !== useAuthStore.getState().houseId) {
           console.warn('[expense-categories] house ID mismatch — aborting load');
           return;
@@ -243,108 +244,86 @@ export const useExpenseCategoriesStore = create<ExpenseCategoriesStore>()(
           });
           set({ isLoading: false, error: 'Could not load your categories. Please try again.' });
         }
-      };
+      },
 
-      return {
-        categories: [],
-        isLoading: false,
-        error: null,
+      seedDefaults: async (houseId: string): Promise<void> => {
+        const rows = DEFAULTS.map((d) => ({
+          house_id: houseId,
+          name: d.name,
+          icon: d.icon,
+          color: d.color,
+          is_default: true,
+          sort_order: d.sortOrder,
+        }));
+        const { data, error } = await supabase
+          .from('expense_categories')
+          .upsert(rows, { onConflict: 'house_id,name' })
+          .select();
+        // Without this check a failed seed silently left the category list empty.
+        if (error) {
+          captureError(error, {
+            context: 'seed-default-categories',
+            houseId,
+            userId: useAuthStore.getState().user?.id ?? '',
+          });
+          // Reset the spinner here too so a direct caller can't get stuck on it
+          set({ isLoading: false });
+          throw new Error('Could not set up your categories. Please try again.');
+        }
+        set({
+          categories: (data ?? []).map(toCategory),
+          isLoading: false,
+          error: null,
+        });
+      },
 
-        load: (houseId: string): Promise<void> => {
-          // Two screens can ask for categories at the same moment on open — share
-          // one request instead of sending the same query twice.
-          const inFlight = _loadInFlight.get(houseId);
-          if (inFlight) return inFlight;
-          const run = loadNow(houseId).finally(() => _loadInFlight.delete(houseId));
-          _loadInFlight.set(houseId, run);
-          return run;
-        },
-
-        seedDefaults: async (houseId: string): Promise<void> => {
-          const rows = DEFAULTS.map((d) => ({
+      add: async (cat, houseId): Promise<void> => {
+        const { data, error } = await supabase
+          .from('expense_categories')
+          .insert({
             house_id: houseId,
-            name: d.name,
-            icon: d.icon,
-            color: d.color,
-            is_default: true,
-            sort_order: d.sortOrder,
-          }));
-          const { data, error } = await supabase
-            .from('expense_categories')
-            .upsert(rows, { onConflict: 'house_id,name' })
-            .select();
-          // Without this check a failed seed silently left the category list empty.
-          if (error) {
-            captureError(error, {
-              context: 'seed-default-categories',
-              houseId,
-              userId: useAuthStore.getState().user?.id ?? '',
-            });
-            // Reset the spinner here too so a direct caller can't get stuck on it
-            set({ isLoading: false });
-            throw new Error('Could not set up your categories. Please try again.');
-          }
-          set({
-            categories: (data ?? []).map(toCategory),
-            isLoading: false,
-            error: null,
-          });
-        },
+            name: cat.name,
+            icon: cat.icon,
+            color: cat.color,
+            is_default: false,
+            sort_order: 50,
+          })
+          .select()
+          .single();
+        if (error) {
+          captureError(error, { context: 'add-category', houseId });
+          throw toWriteError(error, 'Could not save the category. Please try again.');
+        }
+        set({ categories: [...get().categories, toCategory(data)] });
+      },
 
-        add: async (cat, houseId): Promise<void> => {
-          // A change makes any load already in flight stale — the next load starts fresh.
-          _loadInFlight.clear();
-          const { data, error } = await supabase
-            .from('expense_categories')
-            .insert({
-              house_id: houseId,
-              name: cat.name,
-              icon: cat.icon,
-              color: cat.color,
-              is_default: false,
-              sort_order: 50,
-            })
-            .select()
-            .single();
-          if (error) {
-            captureError(error, { context: 'add-category', houseId });
-            throw toWriteError(error, 'Could not save the category. Please try again.');
-          }
-          set({ categories: [...get().categories, toCategory(data)] });
-        },
+      update: async (id, changes): Promise<void> => {
+        const { error } = await supabase
+          .from('expense_categories')
+          .update({ name: changes.name, icon: changes.icon, color: changes.color })
+          .eq('id', id);
+        if (error) {
+          captureError(error, { context: 'update-category', categoryId: id });
+          throw toWriteError(error, 'Could not update the category. Please try again.');
+        }
+        set({
+          categories: get().categories.map((c) => (c.id === id ? { ...c, ...changes } : c)),
+        });
+      },
 
-        update: async (id, changes): Promise<void> => {
-          // A change makes any load already in flight stale — the next load starts fresh.
-          _loadInFlight.clear();
-          const { error } = await supabase
-            .from('expense_categories')
-            .update({ name: changes.name, icon: changes.icon, color: changes.color })
-            .eq('id', id);
-          if (error) {
-            captureError(error, { context: 'update-category', categoryId: id });
-            throw toWriteError(error, 'Could not update the category. Please try again.');
-          }
-          set({
-            categories: get().categories.map((c) => (c.id === id ? { ...c, ...changes } : c)),
-          });
-        },
+      remove: async (id): Promise<void> => {
+        const { error } = await supabase.from('expense_categories').delete().eq('id', id);
+        if (error) {
+          captureError(error, { context: 'delete-category', categoryId: id });
+          throw new Error('Could not delete the category. Please try again.');
+        }
+        set({ categories: get().categories.filter((c) => c.id !== id) });
+      },
 
-        remove: async (id): Promise<void> => {
-          // A change makes any load already in flight stale — the next load starts fresh.
-          _loadInFlight.clear();
-          const { error } = await supabase.from('expense_categories').delete().eq('id', id);
-          if (error) {
-            captureError(error, { context: 'delete-category', categoryId: id });
-            throw new Error('Could not delete the category. Please try again.');
-          }
-          set({ categories: get().categories.filter((c) => c.id !== id) });
-        },
-
-        clearError: (): void => {
-          set({ error: null });
-        },
-      };
-    },
+      clearError: (): void => {
+        set({ error: null });
+      },
+    }),
     { name: 'expense-categories-store' }
   )
 );

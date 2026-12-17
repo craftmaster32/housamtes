@@ -979,8 +979,15 @@ const pendingProfilePhotos = new Map<string, { avatar: boolean; cover: boolean }
 // Signed photo links made this session, so a repeat load shows the photo at once.
 const signedPhotoCache = new Map<string, { avatarUrl?: string; coverUrl?: string }>();
 
+// Bumped when a photo is removed, so a signing request that started before the
+// removal can't put the old photo back when it finishes.
+const photoGeneration = new Map<string, number>();
+const photoGen = (userId: string, kind: 'avatar' | 'cover'): number =>
+  photoGeneration.get(`${userId}:${kind}`) ?? 0;
+
 /** Drops a removed photo from the session cache so it can't be shown again. */
 function forgetSignedPhoto(userId: string, kind: 'avatar' | 'cover'): void {
+  photoGeneration.set(`${userId}:${kind}`, photoGen(userId, kind) + 1);
   const pending = pendingProfilePhotos.get(userId);
   if (pending) pendingProfilePhotos.set(userId, { ...pending, [kind]: false });
   const cached = signedPhotoCache.get(userId);
@@ -1000,6 +1007,8 @@ function forgetSignedPhoto(userId: string, kind: 'avatar' | 'cover'): void {
 async function hydrateProfilePhotos(userId: string): Promise<void> {
   const pending = pendingProfilePhotos.get(userId);
   if (!pending || (!pending.avatar && !pending.cover)) return;
+  const avatarGen = photoGen(userId, 'avatar');
+  const coverGen = photoGen(userId, 'cover');
   try {
     const [avatarSigned, coverSigned] = await Promise.all([
       pending.avatar
@@ -1015,8 +1024,11 @@ async function hydrateProfilePhotos(userId: string): Promise<void> {
     if (coverSigned?.error) {
       captureError(coverSigned.error, { context: 'fetch-profile-cover-url', userId });
     }
-    const avatarUrl = avatarSigned?.data?.signedUrl;
-    const coverUrl = coverSigned?.data?.signedUrl;
+    // Skip a photo that was removed while its link was being made.
+    const avatarUrl =
+      photoGen(userId, 'avatar') === avatarGen ? avatarSigned?.data?.signedUrl : undefined;
+    const coverUrl =
+      photoGen(userId, 'cover') === coverGen ? coverSigned?.data?.signedUrl : undefined;
     signedPhotoCache.set(userId, {
       ...signedPhotoCache.get(userId),
       ...(avatarUrl ? { avatarUrl } : {}),

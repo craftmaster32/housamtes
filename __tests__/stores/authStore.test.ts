@@ -1468,6 +1468,38 @@ describe('authStore — faster start', () => {
     expect(useAuthStore.getState().profile?.avatarUrl).toBe('https://signed/avatar');
   });
 
+  it('does not bring back a photo removed while its link was being made', async () => {
+    startWithSession();
+    mockTables({
+      profiles: ok({
+        id: 'u9',
+        name: 'Alice',
+        avatar_color: '#6366f1',
+        avatar_url: 'profiles:u9/avatar',
+        cover_url: null,
+      }),
+      house_members: ok([{ house_id: 'h1', role: 'admin', permissions: {}, houses: { id: 'h1' } }]),
+      user_consents: ok([{ id: 'c1' }]),
+    });
+    mockAuth.getSession.mockResolvedValue({ data: { session: fakeSession('u9') }, error: null });
+    let releaseSign: () => void = () => {};
+    const signed = new Promise<{ data: { signedUrl: string }; error: null }>((resolve) => {
+      releaseSign = (): void => resolve({ data: { signedUrl: 'https://signed/old' }, error: null });
+    });
+    mockStorageFrom.mockImplementation(() => ({
+      createSignedUrl: jest.fn(() => signed),
+      upload: jest.fn(async () => ({ error: null })),
+      remove: jest.fn(async () => ({ error: null })),
+    }));
+
+    await useAuthStore.getState().initialize();
+    await useAuthStore.getState().removeAvatar();
+    releaseSign();
+    await flushDeferred();
+
+    expect(useAuthStore.getState().profile?.avatarUrl).toBeUndefined();
+  });
+
   it('keeps the photo when a second profile load lands after the first filled it in', async () => {
     startWithSession();
     mockTables({
