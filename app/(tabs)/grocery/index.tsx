@@ -404,7 +404,15 @@ function GroceryScreen(): React.JSX.Element {
         if (existing && existingCount !== null && addedCount !== null) {
           await updateItem(existing.id, existing.name, String(existingCount + addedCount));
         } else {
-          await addItem(n, addQty, myId, houseId ?? '', effectiveMode, noteText || undefined);
+          // The store shows the new item at once and saves it in the background,
+          // so don't hold the add bar for the server. If that save fails the item
+          // is taken back off the list and we show the error here.
+          addItem(n, addQty, myId, houseId ?? '', effectiveMode, noteText || undefined).catch(
+            () => {
+              dismissAddedItemPrompt();
+              setAddError(t('grocery.could_not_add'));
+            }
+          );
         }
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
         showAddedItemPrompt(n);
@@ -417,7 +425,17 @@ function GroceryScreen(): React.JSX.Element {
         setIsAdding(false);
       }
     },
-    [myId, houseId, addItem, updateItem, effectiveMode, inAddBucket, t, showAddedItemPrompt]
+    [
+      myId,
+      houseId,
+      addItem,
+      updateItem,
+      effectiveMode,
+      inAddBucket,
+      t,
+      showAddedItemPrompt,
+      dismissAddedItemPrompt,
+    ]
   );
 
   const handlePublishDraft = useCallback(async (): Promise<void> => {

@@ -1317,3 +1317,72 @@ describe('keepDraftPrivate', () => {
     expect(mockFrom).not.toHaveBeenCalled();
   });
 });
+
+// ── addItem: optimistic add ──────────────────────────────────────────────────
+
+describe('addItem', () => {
+  /** A grocery_items insert whose server reply we release by hand. */
+  function deferredInsert(): {
+    chain: Record<string, unknown>;
+    insert: jest.Mock;
+    resolve: (r: { data: unknown; error: unknown }) => void;
+  } {
+    let resolve: (r: { data: unknown; error: unknown }) => void = () => {};
+    const p = new Promise<{ data: unknown; error: unknown }>((r) => {
+      resolve = r;
+    });
+    const insert = jest.fn(() => ({ select: jest.fn(() => ({ single: jest.fn(() => p) })) }));
+    return { chain: { insert }, insert, resolve: (r) => resolve(r) };
+  }
+
+  it('shows the item on the list before the server answers', async () => {
+    const d = deferredInsert();
+    mockFrom.mockReturnValue(d.chain);
+
+    const promise = useGroceryStore.getState().addItem('Eggs', '6', 'user-1', HOUSE_UUID);
+
+    const items = useGroceryStore.getState().items;
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ name: 'Eggs', quantity: '6', addedBy: 'user-1' });
+    // Saved with the same id the list shows, so the realtime echo is a no-op.
+    const sentRow = (d.insert.mock.calls[0] as unknown[])[0] as { id: string };
+    expect(sentRow.id).toBe(items[0].id);
+
+    d.resolve({ data: rawRow({ id: sentRow.id, name: 'Eggs', quantity: '6' }), error: null });
+    await promise;
+    expect(useGroceryStore.getState().items).toHaveLength(1);
+  });
+
+  it('takes the item back off and throws when the save fails', async () => {
+    const d = deferredInsert();
+    mockFrom.mockReturnValue(d.chain);
+
+    const promise = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+    expect(useGroceryStore.getState().items).toHaveLength(1);
+
+    d.resolve({ data: null, error: { message: 'boom' } });
+    await expect(promise).rejects.toThrow('Could not add the item');
+    expect(useGroceryStore.getState().items).toHaveLength(0);
+  });
+
+  it('waits for the save before deleting an item removed straight after adding', async () => {
+    const d = deferredInsert();
+    const del = ok(null);
+    mockFrom.mockImplementation(() => (mockFrom.mock.calls.length === 1 ? d.chain : del));
+
+    const adding = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+    const id = useGroceryStore.getState().items[0].id;
+    const deleting = useGroceryStore.getState().deleteItem(id);
+
+    // Gone from the list at once, but no delete sent while the insert is pending.
+    expect(useGroceryStore.getState().items).toHaveLength(0);
+    await Promise.resolve();
+    expect(mockFrom).toHaveBeenCalledTimes(1);
+
+    d.resolve({ data: rawRow({ id, name: 'Eggs' }), error: null });
+    await adding;
+    await deleting;
+    expect(mockFrom).toHaveBeenCalledTimes(2);
+    expect(useGroceryStore.getState().items).toHaveLength(0);
+  });
+});
