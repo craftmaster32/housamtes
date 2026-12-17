@@ -1389,3 +1389,75 @@ describe('authStore — uploadCover', () => {
     ).rejects.toThrow('Could not upload cover photo. Please try again.');
   });
 });
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Faster app start: fewer round trips before the house data can load
+// ────────────────────────────────────────────────────────────────────────────────
+
+describe('authStore — faster start', () => {
+  function startWithSession(): void {
+    mockAuth.onAuthStateChange.mockReturnValue({
+      data: { subscription: { unsubscribe: jest.fn() } },
+    });
+    mockAuth.getSession.mockResolvedValue({ data: { session: fakeSession() }, error: null });
+  }
+
+  it('checks the house exists in the membership request (no separate houses call)', async () => {
+    startWithSession();
+    mockTables({
+      profiles: ok({ id: 'u1', name: 'Alice', avatar_color: '#6366f1' }),
+      house_members: ok([{ house_id: 'h1', role: 'admin', permissions: {}, houses: { id: 'h1' } }]),
+      user_consents: ok([{ id: 'c1' }]),
+    });
+
+    await useAuthStore.getState().initialize();
+
+    expect(useAuthStore.getState().houseId).toBe('h1');
+    expect(mockFrom.mock.calls.map((c) => c[0])).not.toContain('houses');
+  });
+
+  it('treats a membership whose embedded house is missing as a ghost house', async () => {
+    useAuthStore.setState({ user: fakeUser(), houseId: 'h-old', role: 'admin' });
+    mockTables({
+      house_members: ok([{ house_id: 'h-ghost', role: 'admin', permissions: {}, houses: null }]),
+    });
+
+    await useAuthStore.getState().reloadMembership();
+
+    expect(useAuthStore.getState().houseId).toBeNull();
+    expect(mockFrom.mock.calls.map((c) => c[0])).not.toContain('houses');
+  });
+
+  it('opens with the profile first and fills in the photo a moment later', async () => {
+    startWithSession();
+    mockTables({
+      profiles: ok({
+        id: 'u1',
+        name: 'Alice',
+        avatar_color: '#6366f1',
+        avatar_url: 'profiles:u1/avatar',
+        cover_url: null,
+      }),
+      house_members: ok([{ house_id: 'h1', role: 'admin', permissions: {}, houses: { id: 'h1' } }]),
+      user_consents: ok([{ id: 'c1' }]),
+    });
+    const createSignedUrl = jest.fn(async () => ({
+      data: { signedUrl: 'https://signed/avatar' },
+      error: null,
+    }));
+    mockStorageFrom.mockImplementation(() => ({
+      createSignedUrl,
+      upload: jest.fn(async () => ({ error: null })),
+      remove: jest.fn(async () => ({ error: null })),
+    }));
+
+    await useAuthStore.getState().initialize();
+    // Profile and house are in before the photo link is made.
+    expect(useAuthStore.getState().profile?.name).toBe('Alice');
+    expect(useAuthStore.getState().houseId).toBe('h1');
+
+    await flushDeferred();
+    expect(createSignedUrl).toHaveBeenCalledTimes(1);
+    expect(useAuthStore.getState().profile?.avatarUrl).toBe('https://signed/avatar');
+  });
+});
