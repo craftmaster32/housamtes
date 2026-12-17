@@ -316,6 +316,25 @@ describe('clearChecked', () => {
     expect(ids).toEqual(['item-2']);
   });
 
+  it('keeps an item that was checked after the clear picked its items', async () => {
+    seedItems({ id: 'item-1', isChecked: true }, { id: 'item-2', isChecked: false });
+    mockFrom.mockImplementation(() => {
+      // The user checks item-2 while the delete for item-1 is in flight.
+      useGroceryStore.setState({
+        items: useGroceryStore
+          .getState()
+          .items.map((i) => (i.id === 'item-2' ? { ...i, isChecked: true } : i)),
+      });
+      return ok(null);
+    });
+
+    await useGroceryStore.getState().clearChecked(HOUSE_UUID);
+
+    const items = useGroceryStore.getState().items;
+    expect(items.map((i) => i.id)).toEqual(['item-2']);
+    expect(items[0].isChecked).toBe(true);
+  });
+
   it('is a no-op when houseId is empty', async () => {
     seedItems({ isChecked: true });
     await useGroceryStore.getState().clearChecked('');

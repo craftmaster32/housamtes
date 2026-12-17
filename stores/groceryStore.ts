@@ -902,8 +902,11 @@ export const useGroceryStore = create<GroceryStore>()(
           // Increment clearVersion and re-apply. Any load() whose fetch started before
           // this delete will see the version mismatch and filter checked items from its
           // stale result, regardless of which async operation completes last.
+          // Only the rows this clear picked. An item checked after that (while we
+          // waited on a save) was not deleted, so it has to stay on the list.
+          const removedSet = new Set(removedIds);
           set({
-            items: get().items.filter((i) => !i.isChecked),
+            items: get().items.filter((i) => !removedSet.has(i.id)),
             clearVersion: get().clearVersion + 1,
           });
         } catch (err) {
