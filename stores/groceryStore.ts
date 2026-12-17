@@ -243,13 +243,21 @@ function scheduleBoughtWrite(
         return;
       }
       void whenSaved(id)
-        .then(() =>
-          supabase
+        .then(() => {
+          // The item never saved and is already off the list: nothing to
+          // update, and no "list finished" celebration for it.
+          if (_failedInserts.has(id)) {
+            _pendingCounts.delete(id);
+            return null;
+          }
+          return supabase
             .from('grocery_items')
             .update({ bought_count: latest.boughtCount, is_checked: latest.isChecked })
-            .eq('id', id)
-        )
-        .then(async ({ error }) => {
+            .eq('id', id);
+        })
+        .then(async (res) => {
+          if (!res) return;
+          const { error } = res;
           if (!error) {
             if (justChecked && latest.isChecked && get().items.every((i) => i.isChecked)) {
               celebrate('grocery');
