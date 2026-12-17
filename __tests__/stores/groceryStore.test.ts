@@ -1384,6 +1384,25 @@ describe('addItem', () => {
     expect(useGroceryStore.getState().items).toHaveLength(0);
   });
 
+  it('does not celebrate or update when an item is ticked and its save then fails', async () => {
+    mockCelebrate.mockClear();
+    const d = deferredInsert();
+    const upd = ok(null);
+    mockFrom.mockImplementation(() => (mockFrom.mock.calls.length === 1 ? d.chain : upd));
+
+    const adding = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+    const id = useGroceryStore.getState().items[0].id;
+    const toggling = useGroceryStore.getState().toggleItem(id);
+
+    d.resolve({ data: null, error: { message: 'boom' } });
+    await expect(adding).rejects.toThrow('Could not add the item');
+    await toggling;
+
+    expect(useGroceryStore.getState().items).toHaveLength(0);
+    expect(mockFrom).toHaveBeenCalledTimes(1);
+    expect(mockCelebrate).not.toHaveBeenCalled();
+  });
+
   it('waits for the save before deleting an item removed straight after adding', async () => {
     const d = deferredInsert();
     const del = ok(null);

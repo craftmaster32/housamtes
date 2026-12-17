@@ -774,6 +774,12 @@ export const useGroceryStore = create<GroceryStore>()(
         _pendingChecked.set(id, newChecked);
         set({ items: get().items.map((i) => (i.id === id ? { ...i, isChecked: newChecked } : i)) });
         await whenSaved(id);
+        if (_failedInserts.has(id)) {
+          // The item never saved and is already off the list: nothing to update,
+          // and no "list finished" celebration for it.
+          if (_pendingChecked.get(id) === newChecked) _pendingChecked.delete(id);
+          return;
+        }
         const { error } = await supabase
           .from('grocery_items')
           .update({ is_checked: newChecked })
