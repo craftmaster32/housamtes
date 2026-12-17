@@ -59,6 +59,37 @@ initErrorTracking();
 // wasted work.
 const FOREGROUND_REFRESH_MS = 20_000;
 
+// Opening the app loads in two waves instead of firing ~30 requests at once.
+// The server is small: a burst that size makes every request wait (logs showed
+// 4-6s each), so the home screen's own data now goes first and the rest follows
+// once it's in — or after this cap, so one slow request can't hold back wave two.
+const SECOND_WAVE_MAX_WAIT_MS = 2_500;
+
+/**
+ * Runs the first-wave loads, then the second wave once they settle (or once
+ * SECOND_WAVE_MAX_WAIT_MS passes). Returns a cancel function for effect cleanup.
+ */
+function loadInWaves(firstWave: () => Promise<unknown>[], secondWave: () => void): () => void {
+  let cancelled = false;
+  let started = false;
+  let deferred: ReturnType<typeof InteractionManager.runAfterInteractions> | null = null;
+  const startSecond = (): void => {
+    if (cancelled || started) return;
+    started = true;
+    deferred = InteractionManager.runAfterInteractions(secondWave);
+  };
+  const cap = setTimeout(startSecond, SECOND_WAVE_MAX_WAIT_MS);
+  void Promise.allSettled(firstWave()).then(() => {
+    clearTimeout(cap);
+    startSecond();
+  });
+  return (): void => {
+    cancelled = true;
+    clearTimeout(cap);
+    deferred?.cancel();
+  };
+}
+
 // Web: opt out of browser auto-translation (Chrome/Safari). It mistranslates our
 // labels ("Personal" → "Staff") and shatters the icon font into empty boxes.
 // This runs at module load — earlier than any component render — because Expo's
@@ -404,28 +435,33 @@ export default function RootLayout(): React.JSX.Element | null {
 
   useEffect(() => {
     if (!houseId) return;
-    loadHousemates(houseId);
-    loadBills(houseId);
-    loadRecurringBills(houseId);
-    loadSettlementPayments(houseId);
-
-    const deferred = InteractionManager.runAfterInteractions(() => {
-      loadParking(houseId);
-      loadAppliances(houseId);
-      loadGrocery(houseId);
-      loadEvents(houseId);
-      loadAnnouncements(houseId);
-      loadMaintenance(houseId);
-      loadVoting(houseId);
-      loadCondition(houseId);
-      loadTasks(houseId);
-      if (user?.id) {
-        loadNotificationPrefs(user.id, houseId);
-        registerWebPush(user.id, houseId);
+    // Wave 1: what the home and grocery screens show first.
+    // Wave 2: everything else, once wave 1 is in.
+    const cancelWaves = loadInWaves(
+      () => [
+        loadHousemates(houseId),
+        loadBills(houseId),
+        loadGrocery(houseId),
+        loadParking(houseId),
+        loadTasks(houseId),
+      ],
+      () => {
+        loadRecurringBills(houseId);
+        loadSettlementPayments(houseId);
+        loadAppliances(houseId);
+        loadEvents(houseId);
+        loadAnnouncements(houseId);
+        loadMaintenance(houseId);
+        loadVoting(houseId);
+        loadCondition(houseId);
+        if (user?.id) {
+          loadNotificationPrefs(user.id, houseId);
+          registerWebPush(user.id, houseId);
+        }
       }
-    });
+    );
     return (): void => {
-      deferred.cancel();
+      cancelWaves();
       useHousematesStore.getState().unsubscribe();
       useBillsStore.getState().unsubscribe();
       useRecurringBillsStore.getState().unsubscribe();
@@ -466,9 +502,7 @@ export default function RootLayout(): React.JSX.Element | null {
   // work that makes returning to the app feel slow. Only do the full refresh
   // once the app has actually been away longer than FOREGROUND_REFRESH_MS.
   const backgroundedAt = useRef<number | null>(null);
-  const foregroundDeferred = useRef<ReturnType<
-    typeof InteractionManager.runAfterInteractions
-  > | null>(null);
+  const cancelForegroundWaves = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!houseId) return;
     const sub = AppState.addEventListener('change', (state) => {
@@ -479,29 +513,34 @@ export default function RootLayout(): React.JSX.Element | null {
         backgroundedAt.current = null;
         if (away !== null && Date.now() - away < FOREGROUND_REFRESH_MS) return;
 
-        loadHousemates(houseId);
-        loadBills(houseId);
-        loadRecurringBills(houseId);
-        loadSettlementPayments(houseId);
-        foregroundDeferred.current?.cancel();
-        foregroundDeferred.current = InteractionManager.runAfterInteractions(() => {
-          loadParking(houseId);
-          loadAppliances(houseId);
-          loadGrocery(houseId);
-          loadEvents(houseId);
-          loadAnnouncements(houseId);
-          loadMaintenance(houseId);
-          loadVoting(houseId);
-          loadCondition(houseId);
-          loadTasks(houseId);
-        });
+        cancelForegroundWaves.current?.();
+        cancelForegroundWaves.current = loadInWaves(
+          () => [
+            loadHousemates(houseId),
+            loadBills(houseId),
+            loadGrocery(houseId),
+            loadParking(houseId),
+            loadTasks(houseId),
+          ],
+          () => {
+            loadRecurringBills(houseId);
+            loadSettlementPayments(houseId);
+            loadAppliances(houseId);
+            loadEvents(houseId);
+            loadAnnouncements(houseId);
+            loadMaintenance(houseId);
+            loadVoting(houseId);
+            loadCondition(houseId);
+          }
+        );
       } else if (backgroundedAt.current === null) {
         // Left the foreground ('background' or 'inactive') — stamp when.
         backgroundedAt.current = Date.now();
       }
     });
     return (): void => {
-      foregroundDeferred.current?.cancel();
+      cancelForegroundWaves.current?.();
+      cancelForegroundWaves.current = null;
       sub.remove();
     };
   }, [

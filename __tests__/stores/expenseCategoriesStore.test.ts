@@ -251,3 +251,26 @@ describe('expenseCategoriesStore — load routing', () => {
     expect(s.isLoading).toBe(false);
   });
 });
+
+describe('expenseCategoriesStore — load sharing', () => {
+  it('sends one request when two screens load categories at the same moment', async () => {
+    mockFrom.mockReset();
+    mockFrom.mockReturnValue(
+      ok([
+        { id: 'c1', name: 'Rent', icon: '🏠', color: '#8B5CF6', is_default: true, sort_order: 0 },
+      ])
+    );
+
+    await Promise.all([
+      useExpenseCategoriesStore.getState().load('h1'),
+      useExpenseCategoriesStore.getState().load('h1'),
+    ]);
+
+    expect(mockFrom).toHaveBeenCalledTimes(1);
+    expect(useExpenseCategoriesStore.getState().categories).toHaveLength(1);
+
+    // A later load (not overlapping) still fetches fresh data.
+    await useExpenseCategoriesStore.getState().load('h1');
+    expect(mockFrom).toHaveBeenCalledTimes(2);
+  });
+});
