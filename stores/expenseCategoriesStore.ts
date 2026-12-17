@@ -292,6 +292,8 @@ export const useExpenseCategoriesStore = create<ExpenseCategoriesStore>()(
         },
 
         add: async (cat, houseId): Promise<void> => {
+          // A change makes any load already in flight stale — the next load starts fresh.
+          _loadInFlight.clear();
           const { data, error } = await supabase
             .from('expense_categories')
             .insert({
@@ -312,6 +314,8 @@ export const useExpenseCategoriesStore = create<ExpenseCategoriesStore>()(
         },
 
         update: async (id, changes): Promise<void> => {
+          // A change makes any load already in flight stale — the next load starts fresh.
+          _loadInFlight.clear();
           const { error } = await supabase
             .from('expense_categories')
             .update({ name: changes.name, icon: changes.icon, color: changes.color })
@@ -326,6 +330,8 @@ export const useExpenseCategoriesStore = create<ExpenseCategoriesStore>()(
         },
 
         remove: async (id): Promise<void> => {
+          // A change makes any load already in flight stale — the next load starts fresh.
+          _loadInFlight.clear();
           const { error } = await supabase.from('expense_categories').delete().eq('id', id);
           if (error) {
             captureError(error, { context: 'delete-category', categoryId: id });

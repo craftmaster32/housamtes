@@ -1467,4 +1467,41 @@ describe('authStore — faster start', () => {
     expect(createSignedUrl).toHaveBeenCalledTimes(1);
     expect(useAuthStore.getState().profile?.avatarUrl).toBe('https://signed/avatar');
   });
+
+  it('keeps the photo when a second profile load lands after the first filled it in', async () => {
+    startWithSession();
+    mockTables({
+      profiles: ok({
+        id: 'u1',
+        name: 'Alice',
+        avatar_color: '#6366f1',
+        avatar_url: 'profiles:u1/avatar',
+        cover_url: null,
+      }),
+      house_members: ok([{ house_id: 'h1', role: 'admin', permissions: {}, houses: { id: 'h1' } }]),
+      user_consents: ok([{ id: 'c1' }]),
+    });
+    mockStorageFrom.mockImplementation(() => ({
+      createSignedUrl: jest.fn(async () => ({
+        data: { signedUrl: 'https://signed/avatar' },
+        error: null,
+      })),
+      upload: jest.fn(async () => ({ error: null })),
+      remove: jest.fn(async () => ({ error: null })),
+    }));
+
+    await useAuthStore.getState().initialize();
+    await flushDeferred();
+    expect(useAuthStore.getState().profile?.avatarUrl).toBe('https://signed/avatar');
+
+    // A sign-in for the same user stores its own copy of the profile afterwards.
+    mockAuth.signInWithPassword.mockResolvedValue({
+      data: { user: fakeUser(), session: fakeSession() },
+      error: null,
+    });
+    await useAuthStore.getState().signIn('alice@example.com', 'pw');
+    expect(useAuthStore.getState().profile?.avatarUrl).toBe('https://signed/avatar');
+    await flushDeferred();
+    expect(useAuthStore.getState().profile?.avatarUrl).toBe('https://signed/avatar');
+  });
 });

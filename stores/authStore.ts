@@ -706,6 +706,7 @@ export const useAuthStore = create<AuthStore>()(
         if (!user) return;
         await supabase.storage.from('profiles').remove([`${user.id}/avatar`]);
         await supabase.from('profiles').update({ avatar_url: null }).eq('id', user.id);
+        forgetSignedPhoto(user.id, 'avatar');
         set((s) => ({ profile: s.profile ? { ...s.profile, avatarUrl: undefined } : s.profile }));
       },
 
@@ -746,6 +747,7 @@ export const useAuthStore = create<AuthStore>()(
         if (!user) return;
         await supabase.storage.from('profiles').remove([`${user.id}/cover`]);
         await supabase.from('profiles').update({ cover_url: null }).eq('id', user.id);
+        forgetSignedPhoto(user.id, 'cover');
         set((s) => ({ profile: s.profile ? { ...s.profile, coverUrl: undefined } : s.profile }));
       },
 
@@ -969,9 +971,25 @@ async function hasCurrentConsent(userId: string): Promise<boolean> {
   }
 }
 
-// Photos whose signed URLs still need fetching, keyed by user id. Filled by
-// fetchProfile({ deferPhotos: true }) and consumed by hydrateProfilePhotos().
+// Which photos a user has, from their latest deferred profile fetch, keyed by
+// user id. Every caller that stores a deferred profile runs hydrateProfilePhotos()
+// after it, so overlapping loads (start-up and a sign-in event) each fill the
+// photo back in instead of the later one wiping it.
 const pendingProfilePhotos = new Map<string, { avatar: boolean; cover: boolean }>();
+// Signed photo links made this session, so a repeat load shows the photo at once.
+const signedPhotoCache = new Map<string, { avatarUrl?: string; coverUrl?: string }>();
+
+/** Drops a removed photo from the session cache so it can't be shown again. */
+function forgetSignedPhoto(userId: string, kind: 'avatar' | 'cover'): void {
+  const pending = pendingProfilePhotos.get(userId);
+  if (pending) pendingProfilePhotos.set(userId, { ...pending, [kind]: false });
+  const cached = signedPhotoCache.get(userId);
+  if (!cached) return;
+  const next = { ...cached };
+  if (kind === 'avatar') delete next.avatarUrl;
+  else delete next.coverUrl;
+  signedPhotoCache.set(userId, next);
+}
 
 /**
  * Signs the profile photo URLs that fetchProfile({ deferPhotos: true }) skipped
@@ -981,7 +999,6 @@ const pendingProfilePhotos = new Map<string, { avatar: boolean; cover: boolean }
  */
 async function hydrateProfilePhotos(userId: string): Promise<void> {
   const pending = pendingProfilePhotos.get(userId);
-  pendingProfilePhotos.delete(userId);
   if (!pending || (!pending.avatar && !pending.cover)) return;
   try {
     const [avatarSigned, coverSigned] = await Promise.all([
@@ -998,14 +1015,21 @@ async function hydrateProfilePhotos(userId: string): Promise<void> {
     if (coverSigned?.error) {
       captureError(coverSigned.error, { context: 'fetch-profile-cover-url', userId });
     }
+    const avatarUrl = avatarSigned?.data?.signedUrl;
+    const coverUrl = coverSigned?.data?.signedUrl;
+    signedPhotoCache.set(userId, {
+      ...signedPhotoCache.get(userId),
+      ...(avatarUrl ? { avatarUrl } : {}),
+      ...(coverUrl ? { coverUrl } : {}),
+    });
     const current = useAuthStore.getState().profile;
     // Signed out or switched account meanwhile — drop the result.
     if (!current || current.id !== userId) return;
     useAuthStore.setState({
       profile: {
         ...current,
-        avatarUrl: avatarSigned?.data?.signedUrl ?? current.avatarUrl,
-        coverUrl: coverSigned?.data?.signedUrl ?? current.coverUrl,
+        avatarUrl: avatarUrl ?? current.avatarUrl,
+        coverUrl: coverUrl ?? current.coverUrl,
       },
     });
   } catch (err) {
@@ -1028,8 +1052,16 @@ async function fetchProfile(
     if (data && opts.deferPhotos) {
       // Return the profile now; hydrateProfilePhotos() signs the photo URLs once
       // the caller has stored it, so app start isn't held up by the extra call.
-      pendingProfilePhotos.set(userId, { avatar: !!data.avatar_url, cover: !!data.cover_url });
-      return { id: data.id, name: data.name, avatarColor: data.avatar_color };
+      const photos = { avatar: !!data.avatar_url, cover: !!data.cover_url };
+      pendingProfilePhotos.set(userId, photos);
+      const cached = signedPhotoCache.get(userId);
+      return {
+        id: data.id,
+        name: data.name,
+        avatarColor: data.avatar_color,
+        avatarUrl: photos.avatar ? cached?.avatarUrl : undefined,
+        coverUrl: photos.cover ? cached?.coverUrl : undefined,
+      };
     }
 
     if (data) {

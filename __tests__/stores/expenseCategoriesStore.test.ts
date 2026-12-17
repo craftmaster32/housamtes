@@ -273,4 +273,21 @@ describe('expenseCategoriesStore — load sharing', () => {
     await useExpenseCategoriesStore.getState().load('h1');
     expect(mockFrom).toHaveBeenCalledTimes(2);
   });
+
+  it('does not reuse a load that started before a category was changed', async () => {
+    mockFrom.mockReset();
+    const rows = [
+      { id: 'c1', name: 'Rent', icon: '🏠', color: '#8B5CF6', is_default: true, sort_order: 0 },
+    ];
+    mockFrom.mockReturnValue(ok(rows));
+    useExpenseCategoriesStore.setState({ categories: rows.map((r) => ({ ...r })) as never });
+
+    const first = useExpenseCategoriesStore.getState().load('h1');
+    await useExpenseCategoriesStore.getState().remove('c1');
+    const second = useExpenseCategoriesStore.getState().load('h1');
+    await Promise.all([first, second]);
+
+    // load, delete, then a fresh load — not the stale in-flight one.
+    expect(mockFrom).toHaveBeenCalledTimes(3);
+  });
 });
