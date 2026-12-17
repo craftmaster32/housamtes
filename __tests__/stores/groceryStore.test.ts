@@ -1386,6 +1386,23 @@ describe('addItem', () => {
     expect(useGroceryStore.getState().items).toHaveLength(0);
   });
 
+  it('keeps a still-saving item on the list when a reload lands first', async () => {
+    const d = deferredInsert();
+    mockFrom.mockImplementation((table: string) =>
+      mockFrom.mock.calls.length === 1 ? d.chain : table === 'grocery_items' ? ok([]) : ok(null)
+    );
+
+    const adding = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+    const id = useGroceryStore.getState().items[0].id;
+    await useGroceryStore.getState().load('house-1');
+
+    expect(useGroceryStore.getState().items.map((i) => i.id)).toEqual([id]);
+
+    d.resolve({ data: rawRow({ id, name: 'Eggs' }), error: null });
+    await adding;
+    expect(useGroceryStore.getState().items).toHaveLength(1);
+  });
+
   it('keeps a deleted item gone even when its save takes longer than 5 seconds', async () => {
     const d = deferredInsert();
     const del = ok(null);

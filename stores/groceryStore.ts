@@ -431,8 +431,15 @@ export const useGroceryStore = create<GroceryStore>()(
           const cleared = get().clearVersion !== versionAtStart;
           // A newer load (or unsubscribe) superseded this one — drop its result.
           if (seq !== _loadSeq) return;
+          const base = cleared ? fetchedItems.filter((i) => !i.isChecked) : fetchedItems;
+          // Items added on this device that are still saving aren't on the server
+          // yet — keep them on the list instead of letting the reload hide them.
+          const fetchedIds = new Set(base.map((i) => i.id));
+          const stillSaving = get().items.filter(
+            (i) => _pendingInserts.has(i.id) && !fetchedIds.has(i.id) && !isTombstoned(i.id)
+          );
           set({
-            items: cleared ? fetchedItems.filter((i) => !i.isChecked) : fetchedItems,
+            items: stillSaving.length > 0 ? [...stillSaving, ...base] : base,
             isLoading: false,
             error: null,
           });
