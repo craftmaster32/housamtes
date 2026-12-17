@@ -177,6 +177,11 @@ const DELETE_TOMBSTONE_MS = 5000;
 // add). Any write to such an item first waits for its insert to settle, so an
 // edit, tick or delete made in that moment can't hit a row that isn't there yet.
 const _pendingInserts = new Map<string, Promise<void>>();
+// When each item added on this device was added (ms). A reload that started
+// before that moment can't know about the item, so it keeps the local copy.
+const _localAddedAt = new Map<string, number>();
+// Items whose save failed: never put back on the list by a rollback.
+const _failedInserts = new Set<string>();
 
 /** Resolves once any in-flight inserts for these ids have finished (never rejects). */
 function whenSaved(ids: string | string[]): Promise<void> {
@@ -415,6 +420,11 @@ export const useGroceryStore = create<GroceryStore>()(
           }
 
           const versionAtStart = get().clearVersion;
+          const loadStartedAt = Date.now();
+          // Forget add times too old to matter for any reload still running.
+          _localAddedAt.forEach((at, itemId) => {
+            if (loadStartedAt - at > 60_000) _localAddedAt.delete(itemId);
+          });
           const { data, error } = await supabase
             .from('grocery_items')
             .select('*')
@@ -432,14 +442,21 @@ export const useGroceryStore = create<GroceryStore>()(
           // A newer load (or unsubscribe) superseded this one — drop its result.
           if (seq !== _loadSeq) return;
           const base = cleared ? fetchedItems.filter((i) => !i.isChecked) : fetchedItems;
-          // Items added on this device that are still saving aren't on the server
-          // yet — keep them on the list instead of letting the reload hide them.
-          const fetchedIds = new Set(base.map((i) => i.id));
-          const stillSaving = get().items.filter(
-            (i) => _pendingInserts.has(i.id) && !fetchedIds.has(i.id) && !isTombstoned(i.id)
+          // Items added on this device while this reload was running (or still
+          // saving) may be missing from — or older in — what it fetched. Keep the
+          // local copy of each, so a new item never vanishes and a tap made on it
+          // isn't rolled back. Deleted items stay deleted.
+          const keepLocal = get().items.filter(
+            (i) =>
+              !isTombstoned(i.id) &&
+              (_pendingInserts.has(i.id) || (_localAddedAt.get(i.id) ?? 0) >= loadStartedAt)
           );
+          const localIds = new Set(keepLocal.map((i) => i.id));
           set({
-            items: stillSaving.length > 0 ? [...stillSaving, ...base] : base,
+            items:
+              keepLocal.length > 0
+                ? [...keepLocal, ...base.filter((i) => !localIds.has(i.id))]
+                : base,
             isLoading: false,
             error: null,
           });
@@ -617,6 +634,7 @@ export const useGroceryStore = create<GroceryStore>()(
           draftExpiresAt: draftExpiresAt ?? undefined,
         };
         set({ items: [optimistic, ...get().items] });
+        _localAddedAt.set(id, Date.now());
 
         let settle: () => void = () => {};
         _pendingInserts.set(
@@ -642,6 +660,8 @@ export const useGroceryStore = create<GroceryStore>()(
             .select()
             .single();
           if (error || !data) {
+            _failedInserts.add(id);
+            _localAddedAt.delete(id);
             set({ items: get().items.filter((i) => i.id !== id) });
             captureError(error, { context: 'add-grocery', houseId });
             throw new Error('Could not add the item. Please try again.');
@@ -821,9 +841,10 @@ export const useGroceryStore = create<GroceryStore>()(
         await whenSaved(id);
         const { error } = await supabase.from('grocery_items').delete().eq('id', id);
         if (error) {
-          // The row still exists — lift the tombstone and restore it.
+          // The row still exists — lift the tombstone and restore it (unless its
+          // save had failed, so it never existed on the server).
           _recentlyDeleted.delete(id);
-          set({ items: prevItems });
+          set({ items: prevItems.filter((i) => !_failedInserts.has(i.id)) });
           captureError(error, { context: 'delete-grocery-item', id });
           throw new Error('Could not delete the item. Please try again.');
         }
@@ -859,7 +880,9 @@ export const useGroceryStore = create<GroceryStore>()(
           // prevItems snapshot — a concurrent load() may have added new items.
           const currentItems = get().items;
           const currentIds = new Set(currentItems.map((i) => i.id));
-          const toRestore = removedItems.filter((i) => !currentIds.has(i.id));
+          const toRestore = removedItems.filter(
+            (i) => !currentIds.has(i.id) && !_failedInserts.has(i.id)
+          );
           // The delete failed — these rows still exist, so lift their tombstones.
           removedIds.forEach((id) => _recentlyDeleted.delete(id));
           set({ items: [...currentItems, ...toRestore] });

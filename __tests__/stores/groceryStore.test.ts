@@ -1403,6 +1403,88 @@ describe('addItem', () => {
     expect(useGroceryStore.getState().items).toHaveLength(1);
   });
 
+  it('keeps a saved item when an older reload finishes after the save', async () => {
+    let releaseLoad: (r: { data: unknown; error: unknown }) => void = () => {};
+    const loadResult = new Promise<{ data: unknown; error: unknown }>((r) => {
+      releaseLoad = r;
+    });
+    interface SlowLoad {
+      select: () => SlowLoad;
+      eq: () => SlowLoad;
+      order: () => Promise<{ data: unknown; error: unknown }>;
+    }
+    const slowLoad: SlowLoad = {
+      select: (): SlowLoad => slowLoad,
+      eq: (): SlowLoad => slowLoad,
+      order: (): Promise<{ data: unknown; error: unknown }> => loadResult,
+    };
+    const d = deferredInsert();
+    const realNow = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(realNow);
+    mockFrom.mockImplementation(() => (mockFrom.mock.calls.length === 1 ? slowLoad : d.chain));
+
+    try {
+      const loading = useGroceryStore.getState().load('house-1');
+      await Promise.resolve();
+      await Promise.resolve();
+      nowSpy.mockReturnValue(realNow + 50);
+      const adding = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+      const id = useGroceryStore.getState().items[0].id;
+      d.resolve({ data: rawRow({ id, name: 'Eggs' }), error: null });
+      await adding;
+
+      // The reload's query ran before the save, so it doesn't have the item.
+      releaseLoad({ data: [], error: null });
+      await loading;
+
+      expect(useGroceryStore.getState().items.map((i) => i.id)).toEqual([id]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("keeps a tap on a still-saving item when a reload brings the server's copy", async () => {
+    const d = deferredInsert();
+    let id = '';
+    mockFrom.mockImplementation((table: string) =>
+      mockFrom.mock.calls.length === 1
+        ? d.chain
+        : table === 'grocery_items'
+          ? ok([rawRow({ id, name: 'Eggs', quantity: '3', bought_count: 0 })])
+          : ok(null)
+    );
+
+    const adding = useGroceryStore.getState().addItem('Eggs', '3', 'user-1', HOUSE_UUID);
+    id = useGroceryStore.getState().items[0].id;
+    useGroceryStore.setState({
+      items: useGroceryStore.getState().items.map((i) => ({ ...i, boughtCount: 1 })),
+    });
+    await useGroceryStore.getState().load('house-1');
+
+    expect(useGroceryStore.getState().items).toHaveLength(1);
+    expect(useGroceryStore.getState().items[0].boughtCount).toBe(1);
+
+    d.resolve({ data: rawRow({ id, name: 'Eggs', quantity: '3' }), error: null });
+    await adding;
+  });
+
+  it('does not bring back an item whose save failed when its delete also fails', async () => {
+    const d = deferredInsert();
+    mockFrom.mockImplementation(() =>
+      mockFrom.mock.calls.length === 1 ? d.chain : fail('network')
+    );
+
+    const adding = useGroceryStore.getState().addItem('Eggs', '1', 'user-1', HOUSE_UUID);
+    const id = useGroceryStore.getState().items[0].id;
+    const deleting = useGroceryStore.getState().deleteItem(id);
+
+    d.resolve({ data: null, error: { message: 'boom' } });
+    await expect(adding).rejects.toThrow();
+    await expect(deleting).rejects.toThrow();
+
+    expect(useGroceryStore.getState().items).toHaveLength(0);
+  });
+
   it('keeps a deleted item gone even when its save takes longer than 5 seconds', async () => {
     const d = deferredInsert();
     const del = ok(null);
