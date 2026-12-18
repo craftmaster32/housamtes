@@ -222,6 +222,10 @@ BEGIN
   RETURNING id INTO v_bill_id;
 
   UPDATE pending_payments SET status = 'added' WHERE id = p_payment_id;
+  -- E.g. the payer left the house mid-step: undo the bill too.
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Payment could not be marked added';
+  END IF;
 
   RETURN QUERY SELECT v_bill_id, 'added'::text;
 END;

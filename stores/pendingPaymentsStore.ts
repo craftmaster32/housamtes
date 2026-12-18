@@ -78,6 +78,9 @@ let _loadSeq = 0;
 // Bumped whenever the list starts belonging to someone/somewhere else (reset,
 // house switch). Late results from before the bump must not touch the list.
 let _scope = 0;
+// Payments added or hidden in this scope. A load that started earlier may still
+// list them as pending, so they are filtered out of every load result.
+const _handled = new Set<string>();
 
 function byNewest(a: PendingPayment, b: PendingPayment): number {
   return b.paidAt.localeCompare(a.paidAt);
@@ -94,6 +97,7 @@ export const usePendingPaymentsStore = create<PendingPaymentsStore>()(
       reset: (): void => {
         ++_loadSeq; // drop any load still in flight
         ++_scope;
+        _handled.clear();
         set({ payments: [], houseId: null, isLoading: false, error: null });
       },
       load: async (houseId: string): Promise<void> => {
@@ -101,6 +105,7 @@ export const usePendingPaymentsStore = create<PendingPaymentsStore>()(
         // Never show rows from another house while (or if) this load runs.
         if (get().houseId !== houseId) {
           ++_scope;
+          _handled.clear();
           set({ payments: [], houseId });
         }
         set({ isLoading: true });
@@ -115,7 +120,9 @@ export const usePendingPaymentsStore = create<PendingPaymentsStore>()(
           if (error) throw error;
           if (seq !== _loadSeq) return;
           set({
-            payments: ((data ?? []) as PendingPaymentRow[]).map(rowToPayment),
+            payments: ((data ?? []) as PendingPaymentRow[])
+              .map(rowToPayment)
+              .filter((p) => !_handled.has(p.id)),
             houseId,
             isLoading: false,
             error: null,
@@ -147,6 +154,7 @@ export const usePendingPaymentsStore = create<PendingPaymentsStore>()(
           set({ error: 'Could not hide that payment. Please try again.' });
           throw new Error('Could not hide that payment. Please try again.');
         }
+        if (scope === _scope) _handled.add(id);
       },
       addAsBill: async (id: string, bill: NewBillFields): Promise<ConvertResult> => {
         const scope = _scope;
@@ -165,7 +173,10 @@ export const usePendingPaymentsStore = create<PendingPaymentsStore>()(
           if (houseId && scope === _scope) void get().load(houseId);
           throw new Error('Could not add the bill. Please try again.');
         }
-        if (scope === _scope) set({ payments: get().payments.filter((p) => p.id !== id) });
+        if (scope === _scope) {
+          _handled.add(id);
+          set({ payments: get().payments.filter((p) => p.id !== id) });
+        }
         if (row.outcome === 'added' && row.bill_id)
           return { outcome: 'added', billId: row.bill_id };
         return { outcome: 'already' };

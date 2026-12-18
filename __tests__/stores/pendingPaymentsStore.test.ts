@@ -161,6 +161,27 @@ describe('pendingPaymentsStore', () => {
     expect(usePendingPaymentsStore.getState().payments).toEqual([]);
   });
 
+  it('a load that started before an add does not bring the added payment back', async () => {
+    usePendingPaymentsStore.setState({ houseId: 'house-1', payments: one });
+    let finish: (v: { data: unknown; error: null }) => void = () => {};
+    const gate = new Promise<{ data: unknown; error: null }>((r) => {
+      finish = r;
+    });
+    const slow = dbResult({ data: [], error: null });
+    (slow as { then: unknown }).then = (res: (v: unknown) => unknown): Promise<unknown> =>
+      gate.then(res);
+    mockFrom.mockReturnValue(slow);
+    const loading = usePendingPaymentsStore.getState().load('house-1');
+
+    mockRpc.mockResolvedValueOnce({ data: [{ bill_id: 'b1', outcome: 'added' }], error: null });
+    await usePendingPaymentsStore.getState().addAsBill('p1', bill);
+    finish({ data: [row('p1', '5', 'A'), row('p2', '6', 'B')], error: null });
+    await loading;
+
+    expect(usePendingPaymentsStore.getState().payments.map((p) => p.id)).toEqual(['p2']);
+    expect(usePendingPaymentsStore.getState().isLoading).toBe(false);
+  });
+
   it('does not put a failed hide back after a sign-out or house switch', async () => {
     usePendingPaymentsStore.setState({ houseId: 'house-A', payments: one });
     const failing = dbResult({ data: null, error: { message: 'nope' } });

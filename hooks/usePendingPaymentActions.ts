@@ -47,7 +47,8 @@ export function usePendingPaymentActions(): PendingPaymentActions {
       const date = paymentDay(payment.paidAt);
       const splitBetween = defaultSplitOn(
         toMemberSpans(housemates, formerMembers),
-        allIds.length > 0 ? allIds : [myId],
+        // Everyone who lived here that day counts, including people who moved out since.
+        allIds.length > 0 ? [...allIds, ...formerMembers.map((f) => f.id)] : [myId],
         date
       );
       const categoryNames = useExpenseCategoriesStore.getState().categories.map((c) => c.name);
@@ -60,16 +61,24 @@ export function usePendingPaymentActions(): PendingPaymentActions {
 
       // One all-or-nothing step in the database: the bill is made and the
       // payment marked added together, so it can never become two bills.
-      const result = await convert(payment.id, {
-        title: payment.merchant,
-        amount: payment.amount,
-        paid_by: myId,
-        split_between: splitBetween,
-        split_amounts: null,
-        split_type: 'equal',
-        category,
-        date,
-      });
+      let result: Awaited<ReturnType<typeof convert>>;
+      try {
+        result = await convert(payment.id, {
+          title: payment.merchant,
+          amount: payment.amount,
+          paid_by: myId,
+          split_between: splitBetween,
+          split_amounts: null,
+          split_type: 'equal',
+          category,
+          date,
+        });
+      } catch (err) {
+        // The bill may have been saved even though the reply was lost: show Bills
+        // as the database has it before telling the user.
+        await loadBills(houseId).catch(() => undefined);
+        throw err;
+      }
       if (result.outcome === 'already') return 'already';
 
       await loadBills(houseId);

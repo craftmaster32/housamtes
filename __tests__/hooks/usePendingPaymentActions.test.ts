@@ -40,7 +40,10 @@ jest.mock('@stores/housematesStore', () => ({
         { id: 'dana', joinedAt: '2026-01-01T00:00:00Z' },
         { id: 'noa', joinedAt: '2026-12-25T00:00:00Z' }, // joins after the payment
       ],
-      formerMembers: [],
+      formerMembers: [
+        { id: 'tom', leftAt: '2026-12-20T00:00:00Z' }, // moved out after the payment
+        { id: 'old', leftAt: '2026-06-01T00:00:00Z' }, // long gone
+      ],
     }),
   },
 }));
@@ -87,7 +90,7 @@ describe('usePendingPaymentActions', () => {
       title: 'Shufersal',
       amount: 42.5,
       paid_by: 'lior',
-      split_between: ['lior', 'dana'],
+      split_between: ['lior', 'dana', 'tom'],
       split_amounts: null,
       split_type: 'equal',
       category: 'Groceries',
@@ -128,6 +131,8 @@ describe('usePendingPaymentActions', () => {
       await expect(result.current.addAsBill(payment)).rejects.toThrow('Could not add the bill');
     });
     expect(mockNotify).not.toHaveBeenCalled();
+    // The bill may exist even though the reply was lost: Bills is reloaded.
+    expect(mockLoadBills).toHaveBeenCalledWith('h1');
   });
 
   it('sends one "settled period changed" message for a settled month', async () => {
