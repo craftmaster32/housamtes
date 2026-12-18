@@ -1,0 +1,124 @@
+-- Catch Apple Pay / Google Pay payments so they can be added as house bills.
+--
+-- How it works:
+--   1. Each user gets a private "payment capture" key (like the NFC parking key).
+--   2. An iPhone Shortcuts automation ("When I tap a Wallet card") — or an
+--      Android helper app — sends the amount and shop to the payment-capture
+--      Edge Function with that key.
+--   3. The function saves the payment here as "pending" and pings ONLY that
+--      user: "You paid ₪42 at Shufersal — add it to house bills?"
+--   4. In the app the user taps Add (it becomes a normal bill) or Dismiss.
+--
+-- Pending payments are private: housemates never see them. Only the Edge
+-- Function (service role) inserts rows; users can only read and update their own.
+
+-- ── The private key ──────────────────────────────────────────────────────────
+ALTER TABLE profiles
+  ADD COLUMN IF NOT EXISTS payment_capture_token uuid DEFAULT gen_random_uuid();
+
+UPDATE profiles SET payment_capture_token = gen_random_uuid() WHERE payment_capture_token IS NULL;
+
+ALTER TABLE profiles ALTER COLUMN payment_capture_token SET NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_payment_capture_token
+  ON profiles(payment_capture_token);
+
+-- profiles uses column-level SELECT grants (see protect_nfc_parking_token), so
+-- this new column is NOT readable by housemates. The owner reads it here.
+CREATE OR REPLACE FUNCTION public.get_my_payment_capture_token()
+RETURNS uuid
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+STABLE
+AS $$
+  SELECT payment_capture_token FROM profiles WHERE id = auth.uid();
+$$;
+
+REVOKE ALL ON FUNCTION public.get_my_payment_capture_token() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_my_payment_capture_token() TO authenticated;
+
+-- Rotate your own key (e.g. if you shared the shortcut by mistake).
+CREATE OR REPLACE FUNCTION public.reset_my_payment_capture_token()
+RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_new_token uuid := gen_random_uuid();
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'Unauthorized';
+  END IF;
+
+  UPDATE profiles
+    SET payment_capture_token = v_new_token,
+        updated_at = NOW()
+  WHERE id = auth.uid();
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Profile not found';
+  END IF;
+
+  RETURN v_new_token;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.reset_my_payment_capture_token() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reset_my_payment_capture_token() TO authenticated;
+
+-- ── Payments waiting to be added ─────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS pending_payments (
+  id          uuid DEFAULT gen_random_uuid() PRIMARY KEY,
+  house_id    uuid NOT NULL REFERENCES houses(id) ON DELETE CASCADE,
+  user_id     uuid NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  amount      numeric(10,2) NOT NULL CHECK (amount > 0),
+  merchant    text NOT NULL CHECK (char_length(merchant) BETWEEN 1 AND 120),
+  card        text CHECK (card IS NULL OR char_length(card) <= 80),
+  source      text NOT NULL DEFAULT 'apple_pay'
+                CHECK (source IN ('apple_pay', 'google_pay', 'other')),
+  status      text NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'added', 'dismissed')),
+  paid_at     timestamptz NOT NULL DEFAULT now(),
+  created_at  timestamptz DEFAULT now(),
+  updated_at  timestamptz DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_payments_user_status
+  ON pending_payments(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_pending_payments_house_id ON pending_payments(house_id);
+
+DROP TRIGGER IF EXISTS trg_pending_payments_updated_at ON pending_payments;
+CREATE TRIGGER trg_pending_payments_updated_at
+  BEFORE UPDATE ON pending_payments
+  FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+
+ALTER TABLE pending_payments ENABLE ROW LEVEL SECURITY;
+
+-- Only you can see your own captured payments, and only for a house you live in.
+DROP POLICY IF EXISTS "users can read own pending payments" ON pending_payments;
+CREATE POLICY "users can read own pending payments" ON pending_payments FOR SELECT
+  USING (
+    user_id = (SELECT auth.uid())
+    AND house_id IN (SELECT public.get_my_house_ids())
+  );
+
+-- You can mark your own payment as added or dismissed. Amount, shop and owner
+-- are locked by the column grant below; status is limited by the CHECK.
+DROP POLICY IF EXISTS "users can update own pending payments" ON pending_payments;
+CREATE POLICY "users can update own pending payments" ON pending_payments FOR UPDATE
+  USING (
+    user_id = (SELECT auth.uid())
+    AND house_id IN (SELECT public.get_my_house_ids())
+  )
+  WITH CHECK (
+    user_id = (SELECT auth.uid())
+    AND house_id IN (SELECT public.get_my_house_ids())
+  );
+
+-- No INSERT or DELETE policy: only the Edge Function (service role) adds rows,
+-- and rows are dismissed rather than deleted.
+REVOKE ALL ON pending_payments FROM anon, authenticated;
+GRANT SELECT ON pending_payments TO authenticated;
+GRANT UPDATE (status) ON pending_payments TO authenticated;
