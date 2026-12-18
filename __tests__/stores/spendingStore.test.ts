@@ -100,6 +100,78 @@ describe('spendingStore', () => {
     expect(current.categories[0].name).toBe('internet');
   });
 
+  it('counts "just me" phone payments in your own spending only', async () => {
+    const chains: Record<string, ReturnType<typeof ok>> = {};
+    mockFrom.mockImplementation((table: string): unknown => {
+      if (table === 'bills') {
+        return ok([
+          {
+            id: 'bill-1',
+            title: 'Internet',
+            amount: 90,
+            paid_by: 'user-2',
+            split_between: ['user-1', 'user-2', 'user-3'],
+            date: currentMonthDate(),
+            category: 'Internet',
+          },
+        ]);
+      }
+      if (table === 'pending_payments') {
+        chains.pending = ok([
+          {
+            id: 'pp-1',
+            amount: '40.00',
+            merchant: 'Shufersal Deal',
+            paid_at: `${currentMonthDate()}T10:00:00Z`,
+          },
+          {
+            id: 'pp-2',
+            amount: 12,
+            merchant: 'Random Kiosk',
+            paid_at: `${currentMonthDate()}T11:00:00Z`,
+          },
+        ]);
+        return chains.pending;
+      }
+      return ok([]);
+    });
+
+    await useSpendingStore.getState().load('house-1', 'Lior');
+
+    const current = useSpendingStore.getState().months[0];
+    // Your share of the house bill (30) plus your own 40 + 12.
+    expect(current.total).toBeCloseTo(82);
+    expect(current.categories.find((c) => c.name === 'groceries')?.amount).toBeCloseTo(40);
+    expect(current.categories.find((c) => c.name === 'other')?.amount).toBeCloseTo(12);
+    // The house view never shows them.
+    expect(current.houseTotal).toBeCloseTo(90);
+    expect(chains.pending.eq).toHaveBeenCalledWith('user_id', 'user-1');
+    expect(chains.pending.eq).toHaveBeenCalledWith('status', 'personal');
+  });
+
+  it('still shows your spending when "just me" payments fail to load', async () => {
+    mockFrom.mockImplementation((table: string): unknown => {
+      if (table === 'pending_payments') return fail('no table yet');
+      if (table === 'bills') {
+        return ok([
+          {
+            id: 'bill-1',
+            title: 'Internet',
+            amount: 90,
+            paid_by: 'user-2',
+            split_between: ['user-1', 'user-2', 'user-3'],
+            date: currentMonthDate(),
+            category: 'Internet',
+          },
+        ]);
+      }
+      return ok([]);
+    });
+    await useSpendingStore.getState().load('house-1', 'Lior');
+    expect(useSpendingStore.getState().error).toBeNull();
+    expect(useSpendingStore.getState().months[0].total).toBeCloseTo(30);
+  });
+
   it('stores an insight when the Edge Function succeeds', async () => {
     const current = month();
     useSpendingStore.setState({ months: [current], insightError: 'Old error' });

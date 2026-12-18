@@ -178,6 +178,11 @@ export default function SettingsScreen(): React.JSX.Element {
             onPress={() => router.push('/(tabs)/settings/calendar')}
           />
           <SettingsLine
+            label={t('settings.menu_wallet_payments')}
+            sub={t('settings.menu_wallet_payments_sub')}
+            onPress={() => router.push('/(tabs)/settings/wallet-payments')}
+          />
+          <SettingsLine
             label={t('settings.menu_currency')}
             value={`${currency} ${currencyName}`}
             onPress={() => setShowCurrency(true)}
