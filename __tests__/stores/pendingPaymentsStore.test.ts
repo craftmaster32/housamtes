@@ -3,12 +3,17 @@
  *
  * Phone payments (Apple Pay / Google Pay) waiting to be added as bills:
  * loading only the pending ones, hiding one (and bringing it back if the save
- * fails), and marking one as added.
+ * fails, but never into someone else's list), and turning one into a bill in
+ * one all-or-nothing database step.
  */
 const mockFrom = jest.fn();
+const mockRpc = jest.fn();
 
 jest.mock('@lib/supabase', () => ({
-  supabase: { from: (...a: unknown[]): unknown => mockFrom(...a) },
+  supabase: {
+    from: (...a: unknown[]): unknown => mockFrom(...a),
+    rpc: (...a: unknown[]): unknown => mockRpc(...a),
+  },
 }));
 jest.mock('@lib/errorTracking', () => ({ captureError: jest.fn() }));
 
@@ -26,6 +31,7 @@ const row = (id: string, amount: string, merchant: string): Record<string, unkno
 
 beforeEach(() => {
   mockFrom.mockReset();
+  mockRpc.mockReset();
   usePendingPaymentsStore.getState().reset();
 });
 
@@ -106,40 +112,67 @@ describe('pendingPaymentsStore', () => {
     ).toEqual(['p1', 'p2', 'p3']);
   });
 
-  it('claims a payment once: a second claim finds it already handled', async () => {
-    usePendingPaymentsStore.setState({
-      payments: [
-        { id: 'p1', amount: 5, merchant: 'A', card: null, source: 'apple_pay', paidAt: '' },
-      ],
-    });
-    const first = dbResult({ data: [{ id: 'p1' }], error: null });
-    mockFrom.mockReturnValueOnce(first);
-    expect(await usePendingPaymentsStore.getState().claim('p1')).toBe(true);
-    expect(first.update).toHaveBeenCalledWith({ status: 'added' });
-    expect(first.eq).toHaveBeenCalledWith('status', 'pending');
-    expect(usePendingPaymentsStore.getState().payments).toEqual([]);
+  const bill = {
+    title: 'A',
+    amount: 5,
+    paid_by: 'lior',
+    split_between: ['lior', 'dana'],
+    split_amounts: null,
+    split_type: 'equal' as const,
+    category: 'Other',
+    date: '2026-12-18',
+  };
+  const one = [
+    { id: 'p1', amount: 5, merchant: 'A', card: null, source: 'apple_pay' as const, paidAt: '' },
+  ];
 
-    mockFrom.mockReturnValueOnce(dbResult({ data: [], error: null }));
-    expect(await usePendingPaymentsStore.getState().claim('p1')).toBe(false);
+  it('turns a payment into a bill in one database step and drops it from the list', async () => {
+    usePendingPaymentsStore.setState({ houseId: 'house-1', payments: one });
+    mockRpc.mockResolvedValueOnce({ data: [{ bill_id: 'b1', outcome: 'added' }], error: null });
+
+    const result = await usePendingPaymentsStore.getState().addAsBill('p1', bill);
+
+    expect(mockRpc).toHaveBeenCalledWith('add_pending_payment_as_bill', {
+      p_payment_id: 'p1',
+      p_bill: bill,
+    });
+    expect(result).toEqual({ outcome: 'added', billId: 'b1' });
+    expect(usePendingPaymentsStore.getState().payments).toEqual([]);
   });
 
-  it('reports a failed claim so no bill is made', async () => {
-    mockFrom.mockReturnValue(dbResult({ data: null, error: { message: 'offline' } }));
-    await expect(usePendingPaymentsStore.getState().claim('p1')).rejects.toThrow(
+  it('says "already" when the payment was handled elsewhere', async () => {
+    mockRpc.mockResolvedValueOnce({ data: [{ bill_id: null, outcome: 'already' }], error: null });
+    expect(await usePendingPaymentsStore.getState().addAsBill('p1', bill)).toEqual({
+      outcome: 'already',
+    });
+  });
+
+  it('on an unclear failure, reloads from the database instead of guessing', async () => {
+    usePendingPaymentsStore.setState({ houseId: 'house-1', payments: one });
+    mockRpc.mockResolvedValueOnce({ data: null, error: { message: 'network lost' } });
+    // The database says it did go through: the reload no longer lists it.
+    mockFrom.mockReturnValue(dbResult({ data: [], error: null }));
+
+    await expect(usePendingPaymentsStore.getState().addAsBill('p1', bill)).rejects.toThrow(
       'Could not add the bill'
     );
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mockFrom).toHaveBeenCalledWith('pending_payments');
+    expect(usePendingPaymentsStore.getState().payments).toEqual([]);
   });
 
-  it('release puts a claimed payment back to pending and reloads', async () => {
-    usePendingPaymentsStore.setState({ houseId: 'house-1' });
-    const releaseChain = dbResult({ data: null, error: null });
-    mockFrom
-      .mockReturnValueOnce(releaseChain)
-      .mockReturnValueOnce(dbResult({ data: [row('p1', '5', 'A')], error: null }));
-    await usePendingPaymentsStore.getState().release('p1');
-    expect(releaseChain.update).toHaveBeenCalledWith({ status: 'pending' });
-    expect(releaseChain.eq).toHaveBeenCalledWith('status', 'added');
-    expect(usePendingPaymentsStore.getState().payments.map((p) => p.id)).toEqual(['p1']);
+  it('does not put a failed hide back after a sign-out or house switch', async () => {
+    usePendingPaymentsStore.setState({ houseId: 'house-A', payments: one });
+    const failing = dbResult({ data: null, error: { message: 'nope' } });
+    (failing as { then: unknown }).then = (res: (v: unknown) => unknown): Promise<unknown> => {
+      usePendingPaymentsStore.getState().reset(); // someone signs out meanwhile
+      usePendingPaymentsStore.setState({ houseId: 'house-B', payments: [] });
+      return Promise.resolve({ data: null, error: { message: 'nope' } }).then(res);
+    };
+    mockFrom.mockReturnValue(failing);
+
+    await expect(usePendingPaymentsStore.getState().dismiss('p1')).rejects.toThrow();
+    expect(usePendingPaymentsStore.getState().payments).toEqual([]);
   });
 
   it("never shows another house's payments, even if the new load fails", async () => {

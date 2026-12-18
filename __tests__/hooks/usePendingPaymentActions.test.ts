@@ -1,23 +1,27 @@
 /**
  * usePendingPaymentActions — one tap turns a phone payment into a house bill:
  * paid by me, split equally between everyone in the house that day, category
- * guessed from the shop name. A settled month is asked about first.
+ * guessed from the shop name, done as one all-or-nothing database step. A
+ * settled month is asked about first.
  */
 import { act, renderHook } from '@testing-library/react-native';
 
-const mockAddBill = jest.fn(() => Promise.resolve());
-const mockClaim = jest.fn((): Promise<boolean> => Promise.resolve(true));
-const mockRelease = jest.fn(() => Promise.resolve());
+const mockLoadBills = jest.fn(() => Promise.resolve());
+const mockNotify = jest.fn();
+const mockConvert = jest.fn(
+  (): Promise<{ outcome: string; billId?: string }> =>
+    Promise.resolve({ outcome: 'added', billId: 'b1' })
+);
 const mockDismiss = jest.fn(() => Promise.resolve());
 const mockConfirm = jest.fn(() => Promise.resolve({ proceed: true, settled: false }));
 const mockNotifyChange = jest.fn();
 
 jest.mock('@stores/billsStore', () => ({
-  useBillsStore: (sel: (s: unknown) => unknown): unknown => sel({ addBill: mockAddBill }),
+  useBillsStore: (sel: (s: unknown) => unknown): unknown => sel({ load: mockLoadBills }),
 }));
 jest.mock('@stores/pendingPaymentsStore', () => ({
   usePendingPaymentsStore: (sel: (s: unknown) => unknown): unknown =>
-    sel({ claim: mockClaim, release: mockRelease, dismiss: mockDismiss }),
+    sel({ addAsBill: mockConvert, dismiss: mockDismiss }),
 }));
 jest.mock('@hooks/useSettledPeriodGuard', () => ({
   useSettledPeriodGuard: (): unknown => ({
@@ -47,7 +51,12 @@ jest.mock('@stores/expenseCategoriesStore', () => ({
     }),
   },
 }));
-jest.mock('@lib/errorTracking', () => ({ captureError: jest.fn() }));
+jest.mock('@stores/settingsStore', () => ({
+  useSettingsStore: { getState: (): unknown => ({ currency: '₪' }) },
+}));
+jest.mock('@lib/notifyHousemates', () => ({
+  notifyHousemates: (...a: unknown[]): unknown => mockNotify(...a),
+}));
 
 import { usePendingPaymentActions, paymentDay } from '@hooks/usePendingPaymentActions';
 import type { PendingPayment } from '@stores/pendingPaymentsStore';
@@ -66,7 +75,7 @@ beforeEach(() => {
 });
 
 describe('usePendingPaymentActions', () => {
-  it('reserves the payment, then adds it as an equal-split bill paid by me', async () => {
+  it('adds the payment as an equal-split bill paid by me, in one step', async () => {
     const { result } = renderHook(() => usePendingPaymentActions());
     let outcome: string | undefined;
     await act(async () => {
@@ -74,36 +83,31 @@ describe('usePendingPaymentActions', () => {
     });
 
     expect(outcome).toBe('added');
-    expect(mockAddBill).toHaveBeenCalledWith(
-      {
-        title: 'Shufersal',
-        amount: 42.5,
-        paidBy: 'lior',
-        splitBetween: ['lior', 'dana'],
-        splitAmounts: null,
-        splitType: 'equal',
-        category: 'Groceries',
-        date: paymentDay(payment.paidAt),
-      },
-      'h1',
-      { skipNotify: false }
+    expect(mockConvert).toHaveBeenCalledWith('p1', {
+      title: 'Shufersal',
+      amount: 42.5,
+      paid_by: 'lior',
+      split_between: ['lior', 'dana'],
+      split_amounts: null,
+      split_type: 'equal',
+      category: 'Groceries',
+      date: paymentDay(payment.paidAt),
+    });
+    expect(mockLoadBills).toHaveBeenCalledWith('h1');
+    expect(mockNotify).toHaveBeenCalledWith(
+      expect.objectContaining({ houseId: 'h1', excludeUserId: 'lior', copyKey: 'bill_added' })
     );
-    expect(mockClaim).toHaveBeenCalledWith('p1');
-    expect(mockClaim.mock.invocationCallOrder[0]).toBeLessThan(
-      (mockAddBill.mock.invocationCallOrder as number[])[0]
-    );
-    expect(mockRelease).not.toHaveBeenCalled();
   });
 
   it('makes no second bill when the payment was already handled', async () => {
-    mockClaim.mockResolvedValueOnce(false);
+    mockConvert.mockResolvedValueOnce({ outcome: 'already' });
     const { result } = renderHook(() => usePendingPaymentActions());
     let outcome: string | undefined;
     await act(async () => {
       outcome = await result.current.addAsBill(payment);
     });
     expect(outcome).toBe('already');
-    expect(mockAddBill).not.toHaveBeenCalled();
+    expect(mockNotify).not.toHaveBeenCalled();
   });
 
   it('adds nothing when the user cancels the settled-month question', async () => {
@@ -114,17 +118,16 @@ describe('usePendingPaymentActions', () => {
       outcome = await result.current.addAsBill(payment);
     });
     expect(outcome).toBe('cancelled');
-    expect(mockAddBill).not.toHaveBeenCalled();
-    expect(mockClaim).not.toHaveBeenCalled();
+    expect(mockConvert).not.toHaveBeenCalled();
   });
 
-  it('puts the payment back when the bill could not be saved', async () => {
-    mockAddBill.mockRejectedValueOnce(new Error('Could not save the bill. Please try again.'));
+  it('passes a failure on so the user is told', async () => {
+    mockConvert.mockRejectedValueOnce(new Error('Could not add the bill. Please try again.'));
     const { result } = renderHook(() => usePendingPaymentActions());
     await act(async () => {
-      await expect(result.current.addAsBill(payment)).rejects.toThrow('Could not save the bill');
+      await expect(result.current.addAsBill(payment)).rejects.toThrow('Could not add the bill');
     });
-    expect(mockRelease).toHaveBeenCalledWith('p1');
+    expect(mockNotify).not.toHaveBeenCalled();
   });
 
   it('sends one "settled period changed" message for a settled month', async () => {
@@ -133,8 +136,8 @@ describe('usePendingPaymentActions', () => {
     await act(async () => {
       await result.current.addAsBill(payment);
     });
-    expect(mockAddBill).toHaveBeenCalledWith(expect.anything(), 'h1', { skipNotify: true });
     expect(mockNotifyChange).toHaveBeenCalledWith('Shufersal');
+    expect(mockNotify).not.toHaveBeenCalled();
   });
 
   it('dismiss hides the payment', async () => {

@@ -1,6 +1,8 @@
 import { useCallback } from 'react';
 import { format } from 'date-fns';
 import { useBillsStore } from '@stores/billsStore';
+import { useSettingsStore } from '@stores/settingsStore';
+import { notifyHousemates } from '@lib/notifyHousemates';
 import { useAuthStore } from '@stores/authStore';
 import { useHousematesStore } from '@stores/housematesStore';
 import { useExpenseCategoriesStore } from '@stores/expenseCategoriesStore';
@@ -8,7 +10,6 @@ import { usePendingPaymentsStore, type PendingPayment } from '@stores/pendingPay
 import { useSettledPeriodGuard } from '@hooks/useSettledPeriodGuard';
 import { defaultSplitOn, toMemberSpans } from '@utils/membership';
 import { defaultExpenseCategory, guessExpenseCategory } from '@utils/expenseCategory';
-import { captureError } from '@lib/errorTracking';
 
 /** added = bill made; cancelled = you said no; already = it was handled elsewhere (another tap or phone). */
 export type AddPaymentResult = 'added' | 'cancelled' | 'already';
@@ -30,9 +31,8 @@ export function paymentDay(paidAt: string): string {
 }
 
 export function usePendingPaymentActions(): PendingPaymentActions {
-  const addBill = useBillsStore((s) => s.addBill);
-  const claim = usePendingPaymentsStore((s) => s.claim);
-  const release = usePendingPaymentsStore((s) => s.release);
+  const loadBills = useBillsStore((s) => s.load);
+  const convert = usePendingPaymentsStore((s) => s.addAsBill);
   const dismissPayment = usePendingPaymentsStore((s) => s.dismiss);
   const settledGuard = useSettledPeriodGuard();
 
@@ -58,35 +58,39 @@ export function usePendingPaymentActions(): PendingPaymentActions {
       const check = await settledGuard.confirmChange(date);
       if (!check.proceed) return 'cancelled';
 
-      // Reserve the payment first, so it can only ever become one bill — even
-      // if the network drops right after the bill is saved.
-      if (!(await claim(payment.id))) return 'already';
+      // One all-or-nothing step in the database: the bill is made and the
+      // payment marked added together, so it can never become two bills.
+      const result = await convert(payment.id, {
+        title: payment.merchant,
+        amount: payment.amount,
+        paid_by: myId,
+        split_between: splitBetween,
+        split_amounts: null,
+        split_type: 'equal',
+        category,
+        date,
+      });
+      if (result.outcome === 'already') return 'already';
 
-      try {
-        await addBill(
-          {
-            title: payment.merchant,
-            amount: payment.amount,
-            paidBy: myId,
-            splitBetween,
-            splitAmounts: null,
-            splitType: 'equal',
-            category,
-            date,
-          },
+      await loadBills(houseId);
+      if (check.settled) {
+        settledGuard.notifyChange(payment.merchant);
+      } else {
+        notifyHousemates({
           houseId,
-          { skipNotify: check.settled }
-        );
-      } catch (err) {
-        captureError(err, { context: 'pending-payment-add', houseId, userId: myId });
-        // No bill was made: put the payment back so it can be added again.
-        await release(payment.id);
-        throw err instanceof Error ? err : new Error('Could not add the bill. Please try again.');
+          excludeUserId: myId,
+          copyKey: 'bill_added',
+          copyParams: {
+            billTitle: payment.merchant,
+            money: `${useSettingsStore.getState().currency}${payment.amount.toFixed(2)}`,
+          },
+          data: { screen: 'bills' },
+          notificationType: 'bill_added',
+        });
       }
-      if (check.settled) settledGuard.notifyChange(payment.merchant);
       return 'added';
     },
-    [addBill, claim, release, settledGuard]
+    [convert, loadBills, settledGuard]
   );
 
   const dismiss = useCallback(

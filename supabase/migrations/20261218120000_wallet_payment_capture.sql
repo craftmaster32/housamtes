@@ -183,3 +183,49 @@ REVOKE ALL ON FUNCTION public.capture_pending_payment(
 GRANT EXECUTE ON FUNCTION public.capture_pending_payment(
   uuid, uuid, numeric, text, text, text, timestamptz, integer, integer
 ) TO service_role;
+
+-- ── Turn a payment into a bill, all or nothing ───────────────────────────────
+-- Locks the payment, makes the bill and marks the payment added in ONE
+-- transaction. So a lost network reply, a second tap, a second phone or the
+-- app closing half-way can never give two bills, and never loses the payment.
+-- Runs as the caller (SECURITY INVOKER): the bill goes through the normal
+-- bills rules (RLS, triggers) exactly like a bill typed in the app.
+-- Returns the new bill id and 'added', or NULL and 'already' if it was handled.
+CREATE OR REPLACE FUNCTION public.add_pending_payment_as_bill(p_payment_id uuid, p_bill jsonb)
+RETURNS TABLE (bill_id uuid, outcome text)
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_payment pending_payments%ROWTYPE;
+  v_bill_id uuid;
+BEGIN
+  SELECT * INTO v_payment
+  FROM pending_payments
+  WHERE id = p_payment_id AND user_id = auth.uid()
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Payment not found';
+  END IF;
+  IF v_payment.status <> 'pending' THEN
+    RETURN QUERY SELECT NULL::uuid, 'already'::text;
+    RETURN;
+  END IF;
+
+  -- jsonb_populate_record gives every field the bills column's own type.
+  INSERT INTO bills (house_id, title, amount, paid_by, split_between, split_amounts,
+                     split_type, category, date)
+  SELECT v_payment.house_id, r.title, r.amount, r.paid_by, r.split_between, r.split_amounts,
+         r.split_type, r.category, r.date
+  FROM jsonb_populate_record(NULL::bills, p_bill) r
+  RETURNING id INTO v_bill_id;
+
+  UPDATE pending_payments SET status = 'added' WHERE id = p_payment_id;
+
+  RETURN QUERY SELECT v_bill_id, 'added'::text;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.add_pending_payment_as_bill(uuid, jsonb) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.add_pending_payment_as_bill(uuid, jsonb) TO authenticated;
