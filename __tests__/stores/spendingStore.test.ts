@@ -15,15 +15,13 @@ jest.mock('@lib/supabase', () => ({
 
 jest.mock('@lib/errorTracking', () => ({ captureError: jest.fn() }));
 
+const mockAuth: { houseId: string | null; profile: { id: string; name: string } | null } = {
+  houseId: 'house-1',
+  profile: { id: 'user-1', name: 'Lior' },
+};
 jest.mock('@stores/authStore', () => ({
   useAuthStore: {
-    getState: (): {
-      houseId: string;
-      profile: { id: string; name: string };
-    } => ({
-      houseId: 'house-1',
-      profile: { id: 'user-1', name: 'Lior' },
-    }),
+    getState: (): typeof mockAuth => mockAuth,
   },
 }));
 
@@ -68,6 +66,8 @@ beforeEach(() => {
   });
   mockFrom.mockReset();
   mockInvoke.mockReset();
+  mockAuth.houseId = 'house-1';
+  mockAuth.profile = { id: 'user-1', name: 'Lior' };
 });
 
 describe('spendingStore', () => {
@@ -170,6 +170,22 @@ describe('spendingStore', () => {
     await useSpendingStore.getState().load('house-1', 'Lior');
     expect(useSpendingStore.getState().error).toBeNull();
     expect(useSpendingStore.getState().months[0].total).toBeCloseTo(30);
+  });
+
+  it('shows nothing from a load that finishes after you sign out', async () => {
+    mockFrom.mockImplementation((table: string): unknown => {
+      if (table === 'pending_payments') {
+        // Sign-out happens while the load is still on its way.
+        mockAuth.houseId = null;
+        mockAuth.profile = null;
+        return ok([
+          { id: 'pp-1', amount: 40, merchant: 'Aroma', paid_at: `${currentMonthDate()}T10:00:00Z` },
+        ]);
+      }
+      return ok([]);
+    });
+    await useSpendingStore.getState().load('house-1', 'Lior');
+    expect(useSpendingStore.getState().months).toEqual([]);
   });
 
   it('stores an insight when the Edge Function succeeds', async () => {

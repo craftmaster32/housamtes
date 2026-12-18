@@ -151,6 +151,9 @@ interface JsonBodyContext {
 type Frequency = 'monthly' | 'bimonthly' | 'quarterly';
 const FREQ_MONTHS: Record<Frequency, number> = { monthly: 1, bimonthly: 2, quarterly: 3 };
 
+// Bumped by every load, so only the newest one can show its result.
+let _spendingLoadSeq = 0;
+
 /** The categories every house starts with, for guessing before the house's own load. */
 const STANDARD_CATEGORIES = [
   'Rent',
@@ -299,6 +302,13 @@ export const useSpendingStore = create<SpendingStore>()(
           return;
         }
         const currentUserId = useAuthStore.getState().profile?.id ?? userName;
+        const seq = ++_spendingLoadSeq;
+        // A result is only shown if nobody signed out, switched house or started
+        // a newer load meanwhile ("Just me" totals are private to one person).
+        const stillCurrent = (): boolean =>
+          seq === _spendingLoadSeq &&
+          useAuthStore.getState().houseId === houseId &&
+          (useAuthStore.getState().profile?.id ?? userName) === currentUserId;
         set({ isLoading: true, error: null });
         try {
           const sixMonthsAgo = ((): string => {
@@ -334,6 +344,7 @@ export const useSpendingStore = create<SpendingStore>()(
                   .gte('paid_at', sixMonthsAgo)
               : Promise.resolve({ data: [], error: null }),
           ]);
+          if (!stillCurrent()) return;
           if (billsRes.error) throw billsRes.error;
           if (paymentsRes.error) throw paymentsRes.error;
           if (membersRes.error) throw membersRes.error;
@@ -523,9 +534,11 @@ export const useSpendingStore = create<SpendingStore>()(
             };
           });
 
+          if (!stillCurrent()) return;
           set({ months, isLoading: false });
         } catch (err) {
           captureError(err, { store: 'spending', houseId, userId: currentUserId });
+          if (!stillCurrent()) return;
           set({ isLoading: false, error: 'Failed to load spending data' });
         }
       },
