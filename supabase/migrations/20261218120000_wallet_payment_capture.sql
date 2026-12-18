@@ -200,9 +200,12 @@ BEGIN
     -- Same lock as recording a settle-up, so a settle-up can't land between
     -- this check and the bill.
     PERFORM pg_advisory_xact_lock(hashtextextended('settle-up:' || p_house_id::text, 0));
-    IF NOT EXISTS (
-      SELECT 1 FROM house_members hm WHERE hm.house_id = p_house_id AND hm.user_id = p_user_id
-    ) THEN
+    -- Hold the payer's membership row until the end, so leaving the house
+    -- waits for this step (or has already happened and is seen here).
+    PERFORM 1 FROM house_members hm
+    WHERE hm.house_id = p_house_id AND hm.user_id = p_user_id
+    FOR SHARE;
+    IF NOT FOUND THEN
       RETURN QUERY SELECT NULL::uuid, 'not_member'::text, NULL::uuid;
       RETURN;
     END IF;
