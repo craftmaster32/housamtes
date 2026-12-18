@@ -1979,7 +1979,9 @@
     "notifications_footer": "Los cambios se guardan al instante. Las notificaciones solo llegan a un teléfono con la app instalada.",
     "notifications_hint_enable": "Activa las notificaciones en este navegador",
     "notifications_hint_disable": "Desactiva las notificaciones en este navegador",
-    "notifications_disable_failed": "No se pudieron desactivar las notificaciones. Inténtalo de nuevo."
+    "notifications_disable_failed": "No se pudieron desactivar las notificaciones. Inténtalo de nuevo.",
+    "menu_wallet_payments": "Apple Pay y Google Pay",
+    "menu_wallet_payments_sub": "Te preguntamos si añadir cada pago con el móvil como cuenta"
   },
   "members": {
     "title": "Permisos de miembros",
@@ -2310,5 +2312,47 @@
     "vote_2": "La casa ha hablado. ¡Sí!",
     "vote_3": "Moción aprobada. Voy por el mazo.",
     "vote_4": "¡Aprobado! Que alguien dé un discurso."
+  },
+  "pending_payments": {
+    "title_one": "{{count}} pago por añadir",
+    "title_other": "{{count}} pagos por añadir",
+    "hint": "Pagaste con el móvil. \"Añadir\" lo guarda como cuenta pagada por ti, dividida a partes iguales. Puedes cambiarla después. Solo tú ves esta lista.",
+    "add": "Añadir",
+    "add_label": "Añadir {{merchant}}, {{money}}, como cuenta de la casa",
+    "dismiss": "No compartido",
+    "dismiss_label": "Ocultar {{merchant}}. No fue un gasto de la casa",
+    "add_error": "No se pudo añadir la cuenta. Inténtalo de nuevo.",
+    "dismiss_error": "No se pudo ocultar ese pago. Inténtalo de nuevo."
+  },
+  "wallet_payments": {
+    "title": "Apple Pay y Google Pay",
+    "go_back": "Volver",
+    "how_it_works": "Cómo funciona",
+    "how_it_works_body": "Cuando pagas con el móvil, un atajo de tu iPhone envía el importe y la tienda a Housemates. Recibes una notificación y el pago espera arriba en Cuentas. Toca Añadir para convertirlo en cuenta de la casa, o No compartido para ocultarlo. Tus compañeros no lo ven hasta que lo añades.",
+    "step1_title": "PASO 1 — TU CLAVE PRIVADA",
+    "step1_hint": "Esta clave demuestra que el pago es tuyo. No la compartas nunca.",
+    "share_token": "Compartir clave",
+    "share_token_hint": "Abre el menú de compartir para copiar la clave",
+    "share_copy": "Compartir / Copiar",
+    "reset_token": "Restablecer clave",
+    "reset_token_hint": "Crea una clave nueva. Tu atajo actual dejará de funcionar",
+    "reset_title": "¿Restablecer tu clave?",
+    "reset_body": "Tu atajo actual dejará de funcionar hasta que pegues en él la clave nueva.",
+    "reset_error": "No se pudo restablecer la clave. Inténtalo de nuevo.",
+    "load_error": "No se pudo cargar tu clave. Inténtalo de nuevo.",
+    "step2_title": "PASO 2 — LA DIRECCIÓN",
+    "step2_hint": "Aquí es donde tu atajo envía cada pago.",
+    "share_url": "Compartir dirección",
+    "step3_title": "PASO 3 — CONFIGURA EL ATAJO DEL IPHONE",
+    "step3_1": "Abre la app Atajos (iOS 17 o posterior), toca Automatización y luego +.",
+    "step3_2": "Elige Transacción. Escoge las tarjetas con las que pagas, elige Ejecutar inmediatamente y toca Siguiente.",
+    "step3_3": "Toca Nueva automatización en blanco y añade la acción Obtener contenido de URL.",
+    "step3_4": "Pega la dirección del paso 2 como URL. Toca la flecha para ver más opciones.",
+    "step3_5": "Método: POST. En Encabezados, añade Authorization con el valor: Bearer, un espacio y tu clave del paso 1.",
+    "step3_6": "Cuerpo de la solicitud: JSON. Añade un campo de texto llamado amount con Entrada del atajo, tócalo y elige Importe.",
+    "step3_7": "Añade un campo de texto llamado merchant con Entrada del atajo → Comercio. Opcional: card con Entrada del atajo → Tarjeta.",
+    "step3_8": "Toca OK. La próxima vez que pagues con el móvil, Housemates te preguntará si quieres añadirlo. Las notificaciones deben estar activadas.",
+    "android_title": "ANDROID (GOOGLE PAY)",
+    "android_body": "Android no tiene un atajo integrado para esto. Una app gratuita como MacroDroid puede hacerlo: cuando Google Wallet muestre una notificación de pago, envía un HTTP POST a la dirección de arriba con el mismo encabezado Authorization y un cuerpo JSON: merchant = el título de la notificación, amount = el texto de la notificación, source = google_pay."
   }
 }
