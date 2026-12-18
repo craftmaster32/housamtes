@@ -81,6 +81,37 @@ describe('pendingPaymentsStore', () => {
     expect(usePendingPaymentsStore.getState().payments.map((p) => p.id)).toEqual(['p2']);
   });
 
+  it('"Just me" takes it off the list and saves it as personal', async () => {
+    usePendingPaymentsStore.setState({
+      payments: [
+        { id: 'p1', amount: 5, merchant: 'A', card: null, source: 'apple_pay', paidAt: '' },
+        { id: 'p2', amount: 6, merchant: 'B', card: null, source: 'apple_pay', paidAt: '' },
+      ],
+    });
+    const chain = dbResult({ data: null, error: null });
+    mockFrom.mockReturnValue(chain);
+
+    await usePendingPaymentsStore.getState().keepPersonal('p2');
+
+    expect(chain.update).toHaveBeenCalledWith({ status: 'personal' });
+    expect(chain.eq).toHaveBeenCalledWith('id', 'p2');
+    expect(chain.eq).toHaveBeenCalledWith('status', 'pending');
+    expect(usePendingPaymentsStore.getState().payments.map((p) => p.id)).toEqual(['p1']);
+  });
+
+  it('brings a "just me" payment back when saving it fails', async () => {
+    usePendingPaymentsStore.setState({
+      payments: [
+        { id: 'p1', amount: 5, merchant: 'A', card: null, source: 'apple_pay', paidAt: '' },
+      ],
+    });
+    mockFrom.mockReturnValue(dbResult({ data: null, error: { message: 'nope' } }));
+    await expect(usePendingPaymentsStore.getState().keepPersonal('p1')).rejects.toThrow(
+      'Could not save that payment'
+    );
+    expect(usePendingPaymentsStore.getState().payments.map((p) => p.id)).toEqual(['p1']);
+  });
+
   it('brings a payment back, in its place, when hiding it fails', async () => {
     usePendingPaymentsStore.setState({
       payments: [

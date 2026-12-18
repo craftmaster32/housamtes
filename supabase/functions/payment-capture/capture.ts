@@ -2,12 +2,27 @@
 // wrapper so Jest can test it with a fake Supabase client.
 //
 // Called by an iPhone Shortcuts automation ("When I tap a Wallet card") or an
-// Android helper app right after an Apple Pay / Google Pay payment. Saves the
-// payment as a private "pending" row and pings only that user so they can add
-// it to house bills with one tap.
+// Android helper app right after an Apple Pay / Google Pay payment.
+//
+// The phone can send what the person picked in a quick menu (`choice`):
+// - "shared": made into a house bill right away, split between everyone in the
+//   house that day; housemates get the usual "new expense" ping.
+// - "personal" ("just me"): kept private, counted only in their own spending.
+// - "ignore": nothing is saved.
+// - no choice: saved as a private "pending" row and only that person is pinged,
+//   so they can decide on the Bills screen.
 
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { fetchPushDevices, sendPush, type PushMessage } from '../_shared/push.ts';
+import { instantPushCopy } from '../_shared/notificationCopy.ts';
+import {
+  dayIn,
+  guessCategory,
+  membersOn,
+  parseChoice,
+  toMemberSpans,
+  type PaymentChoice,
+} from './shared.ts';
 
 // deno-lint-ignore no-explicit-any
 type Supabase = SupabaseClient<any, any, any>;
@@ -113,19 +128,77 @@ export function paymentCapturedCopy(
   if (lang === 'he') {
     return {
       title: '💳 שילמת עכשיו',
-      body: `${money} ב-${p.merchant}. להוסיף לחשבונות הבית? לחצו כדי להוסיף.`,
+      body: `${money} ב-${p.merchant}. משותף, רק אני או להתעלם? לחצו כדי לבחור.`,
     };
   }
   if (lang === 'es') {
     return {
       title: '💳 Acabas de pagar',
-      body: `${money} en ${p.merchant}. ¿Lo añades a las cuentas de la casa? Toca para añadirlo.`,
+      body: `${money} en ${p.merchant}. ¿Compartido, solo yo o ignorar? Toca para elegir.`,
     };
   }
   return {
     title: '💳 You just paid',
-    body: `${money} at ${p.merchant}. Add it to house bills? Tap to add it.`,
+    body: `${money} at ${p.merchant}. Shared, just me or ignore? Tap to choose.`,
   };
+}
+
+/** What the Shortcut can show after it runs (its "Show Notification" step). */
+export type ChoiceOutcome = 'shared' | 'personal' | 'pending' | 'ignored' | 'duplicate' | 'settled';
+
+export function choiceMessage(
+  lang: Lang,
+  outcome: ChoiceOutcome,
+  p: { amount: number; currency: string; merchant: string; people?: number }
+): string {
+  const money = `${p.currency}${formatAmount(p.amount)}`;
+  const people = p.people ?? 1;
+  if (lang === 'he') {
+    switch (outcome) {
+      case 'shared':
+        return `${money} ב-${p.merchant} נוסף לחשבונות הבית, מתחלק בין ${people}.`;
+      case 'personal':
+        return `${money} ב-${p.merchant} נשמר בהוצאות האישיות שלך.`;
+      case 'ignored':
+        return 'לא נשמר.';
+      case 'duplicate':
+        return 'התשלום הזה כבר נשמר.';
+      case 'settled':
+        return 'התאריך הזה כבר סוגר חשבון. פתחו את Housemates כדי להוסיף אותו.';
+      default:
+        return 'נשמר. פתחו את Housemates כדי להחליט.';
+    }
+  }
+  if (lang === 'es') {
+    switch (outcome) {
+      case 'shared':
+        return `${money} en ${p.merchant} añadido a las cuentas de la casa, dividido entre ${people}.`;
+      case 'personal':
+        return `${money} en ${p.merchant} guardado en tus gastos personales.`;
+      case 'ignored':
+        return 'No se guardó.';
+      case 'duplicate':
+        return 'Este pago ya estaba guardado.';
+      case 'settled':
+        return 'Esa fecha ya está saldada. Abre Housemates para añadirlo.';
+      default:
+        return 'Guardado. Abre Housemates para decidir.';
+    }
+  }
+  switch (outcome) {
+    case 'shared':
+      return `Added ${money} at ${p.merchant} to house bills, split between ${people}.`;
+    case 'personal':
+      return `Saved ${money} at ${p.merchant} to your own spending.`;
+    case 'ignored':
+      return 'Not saved.';
+    case 'duplicate':
+      return 'This payment was already saved.';
+    case 'settled':
+      return 'That day is already settled up. Open Housemates to add it.';
+    default:
+      return 'Saved. Open Housemates to decide.';
+  }
 }
 
 export function readBearerToken(header: string | null): string | null {
@@ -134,8 +207,8 @@ export function readBearerToken(header: string | null): string | null {
 }
 
 /**
- * Saves one captured payment and pings its owner.
- * `body` is the parsed JSON the phone sent: { amount, merchant, card?, source? }.
+ * Saves one captured payment and does what the person chose on the phone.
+ * `body` is the parsed JSON the phone sent: { amount, merchant, card?, source?, choice? }.
  */
 export async function capturePayment(
   supabase: Supabase,
@@ -154,6 +227,8 @@ export async function capturePayment(
   const merchant = cleanText(input.merchant, MAX_MERCHANT_LENGTH) ?? 'Payment';
   const card = cleanText(input.card, MAX_CARD_LENGTH);
   const source = parseSource(input.source);
+  // An unknown word counts as no choice: the payment waits and the person is pinged.
+  const choice: PaymentChoice | null = parseChoice(input.choice);
 
   const { data: profile, error: profileErr } = await supabase
     .from('profiles')
@@ -173,8 +248,61 @@ export async function capturePayment(
   const houseId = ((memberRows ?? []) as Array<{ house_id: string }>)[0]?.house_id;
   if (!houseId) return { status: 409, body: { error: 'You are not in a house yet' } };
 
-  // Duplicate check, daily cap and insert run as one locked step in the
-  // database, so two identical requests arriving together make one row.
+  const { data: houseRow } = await supabase
+    .from('houses')
+    .select('currency, timezone')
+    .eq('id', houseId)
+    .maybeSingle();
+  const house = (houseRow ?? {}) as { currency?: string | null; timezone?: string | null };
+  const currency = house.currency ?? '₪';
+
+  // The payer's phones: their language for the reply, and where a ping goes.
+  let payerDevices: Awaited<ReturnType<typeof fetchPushDevices>> = [];
+  try {
+    payerDevices = await fetchPushDevices(supabase, { userIds: [userId], houseIds: [houseId] });
+  } catch (err) {
+    console.warn('[payment-capture] device lookup failed', err);
+  }
+  const lang = normalizeLang(payerDevices[0]?.language);
+  const reply = (
+    outcome: ChoiceOutcome,
+    extra: Record<string, unknown> = {},
+    people?: number
+  ): CaptureResult => ({
+    status: 200,
+    body: {
+      ok: true,
+      outcome,
+      message: choiceMessage(lang, outcome, { amount, currency, merchant, people }),
+      ...extra,
+    },
+  });
+
+  if (choice === 'ignore') return reply('ignored');
+
+  // "Shared": work out the bill now. If that can't be done safely, the payment
+  // waits on the Bills screen instead (and the person is pinged), so nothing is lost.
+  let status: 'pending' | 'personal' | 'added' = choice === 'personal' ? 'personal' : 'pending';
+  let bill: SharedBill | null = null;
+  let settled = false;
+  if (choice === 'shared') {
+    const plan = await planSharedBill(supabase, {
+      userId,
+      houseId,
+      merchant,
+      now,
+      timeZone: house.timezone ?? null,
+    });
+    if (plan.kind === 'bill') {
+      status = 'added';
+      bill = plan.bill;
+    } else if (plan.kind === 'settled') {
+      settled = true;
+    }
+  }
+
+  // Duplicate check, daily cap and insert (and the bill, for "shared") run as
+  // one locked step in the database, so two identical requests make one row.
   const { data: rpcRows, error: rpcErr } = await supabase.rpc('capture_pending_payment', {
     p_user_id: userId,
     p_house_id: houseId,
@@ -185,32 +313,39 @@ export async function capturePayment(
     p_paid_at: now.toISOString(),
     p_window_seconds: DUPLICATE_WINDOW_MS / 1000,
     p_max_per_day: MAX_PER_DAY,
+    p_status: status,
+    p_bill: bill,
   });
   if (rpcErr) return { status: 500, body: { error: 'Could not save payment' } };
-  const saved = ((rpcRows ?? []) as Array<{ payment_id: string | null; outcome: string }>)[0];
+  const saved = (
+    (rpcRows ?? []) as Array<{
+      payment_id: string | null;
+      outcome: string;
+      bill_id?: string | null;
+    }>
+  )[0];
   if (!saved) return { status: 500, body: { error: 'Could not save payment' } };
   if (saved.outcome === 'limited') {
     return { status: 429, body: { error: 'Too many payments today' } };
   }
   if (saved.outcome === 'duplicate') {
-    return { status: 200, body: { ok: true, id: saved.payment_id, duplicate: true } };
+    return reply('duplicate', { id: saved.payment_id, duplicate: true });
   }
   if (saved.outcome !== 'created' || !saved.payment_id) {
     return { status: 500, body: { error: 'Could not save payment' } };
   }
   const id = saved.payment_id;
 
+  if (status === 'added' && bill) {
+    await notifyHousematesOfBill(supabase, { houseId, userId, amount, currency, merchant });
+    return reply('shared', { id, billId: saved.bill_id ?? null }, bill.split_between.length);
+  }
+  if (status === 'personal') return reply('personal', { id });
+
   // Ping only the person who paid. A failed ping doesn't lose the payment —
   // it still waits on the Bills screen.
   try {
-    const { data: houseRow } = await supabase
-      .from('houses')
-      .select('currency')
-      .eq('id', houseId)
-      .maybeSingle();
-    const currency = (houseRow as { currency?: string | null } | null)?.currency ?? '₪';
-    const devices = await fetchPushDevices(supabase, { userIds: [userId], houseIds: [houseId] });
-    const messages: PushMessage[] = devices.map((d) => {
+    const messages: PushMessage[] = payerDevices.map((d) => {
       const copy = paymentCapturedCopy(normalizeLang(d.language), { amount, currency, merchant });
       return {
         to: d.token,
@@ -227,5 +362,128 @@ export async function capturePayment(
     console.warn('[payment-capture] push failed', err);
   }
 
-  return { status: 200, body: { ok: true, id } };
+  return reply(settled ? 'settled' : 'pending', { id });
+}
+
+/** The bill fields sent to the database for a "shared" payment. */
+export interface SharedBill {
+  title: string;
+  split_between: string[];
+  category: string;
+  date: string;
+}
+
+type SharedPlan = { kind: 'bill'; bill: SharedBill } | { kind: 'settled' } | { kind: 'failed' };
+
+/**
+ * The house bill for a "shared" payment: dated today in the house's time zone,
+ * split equally between everyone who lived in the house that day (including
+ * someone who moved out today), category guessed from the shop name. A day the
+ * house already settled up is left for the app, which warns before changing it.
+ */
+export async function planSharedBill(
+  supabase: Supabase,
+  p: { userId: string; houseId: string; merchant: string; now: Date; timeZone: string | null }
+): Promise<SharedPlan> {
+  try {
+    const date = dayIn(p.now, p.timeZone);
+    const [membersRes, formerRes, settledRes, categoriesRes] = await Promise.all([
+      supabase.from('house_members').select('user_id, joined_at').eq('house_id', p.houseId),
+      supabase.from('former_members').select('user_id, left_at').eq('house_id', p.houseId),
+      supabase
+        .from('settlement_payments')
+        .select('covers_until')
+        .eq('house_id', p.houseId)
+        .not('covers_until', 'is', null)
+        .order('covers_until', { ascending: false })
+        .limit(1),
+      supabase.from('expense_categories').select('name').eq('house_id', p.houseId),
+    ]);
+    if (membersRes.error || formerRes.error || settledRes.error || categoriesRes.error) {
+      return { kind: 'failed' };
+    }
+    const settledUntil = ((settledRes.data ?? []) as Array<{ covers_until: string | null }>)[0]
+      ?.covers_until;
+    if (settledUntil && date <= settledUntil) return { kind: 'settled' };
+
+    const current = (
+      (membersRes.data ?? []) as Array<{ user_id: string; joined_at: string | null }>
+    ).map((m) => ({ id: m.user_id, joinedAt: m.joined_at ?? null }));
+    const former = (
+      (formerRes.data ?? []) as Array<{ user_id: string; left_at: string | null }>
+    ).map((f) => ({ id: f.user_id, leftAt: f.left_at ?? null }));
+    const then = membersOn(toMemberSpans(current, former), date, p.timeZone);
+    // The payer is always in their own payment's split.
+    const split = then.includes(p.userId) ? then : [...then, p.userId];
+
+    const names = ((categoriesRes.data ?? []) as Array<{ name: string }>).map((c) => c.name);
+    return {
+      kind: 'bill',
+      bill: {
+        title: p.merchant,
+        split_between: split,
+        category: guessCategory(p.merchant, names),
+        date,
+      },
+    };
+  } catch (err) {
+    console.warn('[payment-capture] could not plan shared bill', err);
+    return { kind: 'failed' };
+  }
+}
+
+/**
+ * The usual "new expense" ping to everyone else in the house who has those on.
+ * A failed ping never undoes the bill.
+ */
+async function notifyHousematesOfBill(
+  supabase: Supabase,
+  p: { houseId: string; userId: string; amount: number; currency: string; merchant: string }
+): Promise<void> {
+  try {
+    const { data: members } = await supabase
+      .from('house_members')
+      .select('user_id')
+      .eq('house_id', p.houseId);
+    const others = ((members ?? []) as Array<{ user_id: string }>)
+      .map((m) => m.user_id)
+      .filter((id) => id !== p.userId);
+    if (others.length === 0) return;
+
+    const { data: prefs } = await supabase
+      .from('notification_preferences')
+      .select('user_id, notify_bill_added')
+      .eq('house_id', p.houseId)
+      .in('user_id', others);
+    const optedOut = new Set(
+      ((prefs ?? []) as Array<{ user_id: string; notify_bill_added: boolean | null }>)
+        .filter((r) => r.notify_bill_added === false)
+        .map((r) => r.user_id)
+    );
+    const targets = others.filter((id) => !optedOut.has(id));
+    if (targets.length === 0) return;
+
+    const devices = await fetchPushDevices(supabase, { userIds: targets, houseIds: [p.houseId] });
+    const money = `${p.currency}${p.amount.toFixed(2)}`;
+    const messages: PushMessage[] = [];
+    for (const d of devices) {
+      const copy = instantPushCopy('bill_added', normalizeLang(d.language), {
+        billTitle: p.merchant,
+        money,
+      });
+      if (!copy) continue;
+      messages.push({
+        to: d.token,
+        title: copy.title,
+        body: copy.body,
+        data: { screen: 'bills' },
+        sound: 'default',
+        priority: 'high',
+        web: d.web,
+      });
+    }
+    if (messages.length > 0) await sendPush(supabase, messages);
+  } catch (err) {
+    console.warn('[payment-capture] housemate push failed', err);
+  }
 }

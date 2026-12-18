@@ -49,8 +49,10 @@ interface PendingPaymentsStore {
   load: (houseId: string) => Promise<void>;
   /** Forget everything (sign-out, house switch) so nobody sees another person's payments. */
   reset: () => void;
-  /** Hide a payment for good (it wasn't a house expense). */
+  /** Hide a payment for good (it isn't an expense to track). */
   dismiss: (id: string) => Promise<void>;
+  /** "Just me": keep it private; it counts only in your own spending. */
+  keepPersonal: (id: string) => Promise<void>;
   /**
    * Turn a payment into a bill in one all-or-nothing database step. Resolves
    * 'added' (with the new bill id) or 'already' when it was handled elsewhere
@@ -88,100 +90,114 @@ function byNewest(a: PendingPayment, b: PendingPayment): number {
 
 export const usePendingPaymentsStore = create<PendingPaymentsStore>()(
   devtools(
-    (set, get) => ({
-      payments: [],
-      houseId: null,
-      isLoading: false,
-      error: null,
-      clearError: (): void => set({ error: null }),
-      reset: (): void => {
-        ++_loadSeq; // drop any load still in flight
-        ++_scope;
-        _handled.clear();
-        set({ payments: [], houseId: null, isLoading: false, error: null });
-      },
-      load: async (houseId: string): Promise<void> => {
-        const seq = ++_loadSeq;
-        // Never show rows from another house while (or if) this load runs.
-        if (get().houseId !== houseId) {
-          ++_scope;
-          _handled.clear();
-          set({ payments: [], houseId });
-        }
-        set({ isLoading: true });
-        try {
-          const { data, error } = await supabase
-            .from('pending_payments')
-            .select('id, amount, merchant, card, source, paid_at')
-            .eq('house_id', houseId)
-            .eq('status', 'pending')
-            .order('paid_at', { ascending: false })
-            .limit(50);
-          if (error) throw error;
-          if (seq !== _loadSeq) return;
-          set({
-            payments: ((data ?? []) as PendingPaymentRow[])
-              .map(rowToPayment)
-              .filter((p) => !_handled.has(p.id)),
-            houseId,
-            isLoading: false,
-            error: null,
-          });
-        } catch (err) {
-          captureError(err, { store: 'pendingPayments', houseId });
-          if (seq !== _loadSeq) return;
-          set({ isLoading: false, error: 'Could not load your recent payments.' });
-        }
-      },
-      dismiss: async (id: string): Promise<void> => {
+    (set, get) => {
+      /**
+       * Takes a waiting payment off the list and saves what it is. If saving
+       * fails, it goes back on the list (unless the list now belongs to someone
+       * or somewhere else) so nothing silently disappears.
+       */
+      const decide = async (
+        id: string,
+        status: 'dismissed' | 'personal',
+        failMessage: string
+      ): Promise<void> => {
         const scope = _scope;
         const removed = get().payments.find((p) => p.id === id);
         set({ payments: get().payments.filter((p) => p.id !== id) });
         const { error } = await supabase
           .from('pending_payments')
-          .update({ status: 'dismissed' })
+          .update({ status })
           .eq('id', id)
           .eq('status', 'pending');
         if (error) {
-          captureError(error, { store: 'pendingPayments', context: 'dismiss' });
-          // Signed out or switched house meanwhile: this list isn't theirs any more.
-          if (scope !== _scope) throw new Error('Could not hide that payment. Please try again.');
-          // Put it back (into the list as it is now) so nothing silently disappears.
+          captureError(error, { store: 'pendingPayments', context: status });
+          if (scope !== _scope) throw new Error(failMessage);
           const current = get().payments;
           if (removed && !current.some((p) => p.id === id)) {
             set({ payments: [...current, removed].sort(byNewest) });
           }
-          set({ error: 'Could not hide that payment. Please try again.' });
-          throw new Error('Could not hide that payment. Please try again.');
+          set({ error: failMessage });
+          throw new Error(failMessage);
         }
         if (scope === _scope) _handled.add(id);
-      },
-      addAsBill: async (id: string, bill: NewBillFields): Promise<ConvertResult> => {
-        const scope = _scope;
-        const { data, error } = await supabase.rpc('add_pending_payment_as_bill', {
-          p_payment_id: id,
-          p_bill: bill,
-        });
-        const row = ((data ?? []) as Array<{ bill_id: string | null; outcome: string }>)[0];
-        if (error || !row) {
-          captureError(error ?? new Error('empty result'), {
-            store: 'pendingPayments',
-            context: 'add-as-bill',
+      };
+
+      return {
+        payments: [],
+        houseId: null,
+        isLoading: false,
+        error: null,
+        clearError: (): void => set({ error: null }),
+        reset: (): void => {
+          ++_loadSeq; // drop any load still in flight
+          ++_scope;
+          _handled.clear();
+          set({ payments: [], houseId: null, isLoading: false, error: null });
+        },
+        load: async (houseId: string): Promise<void> => {
+          const seq = ++_loadSeq;
+          // Never show rows from another house while (or if) this load runs.
+          if (get().houseId !== houseId) {
+            ++_scope;
+            _handled.clear();
+            set({ payments: [], houseId });
+          }
+          set({ isLoading: true });
+          try {
+            const { data, error } = await supabase
+              .from('pending_payments')
+              .select('id, amount, merchant, card, source, paid_at')
+              .eq('house_id', houseId)
+              .eq('status', 'pending')
+              .order('paid_at', { ascending: false })
+              .limit(50);
+            if (error) throw error;
+            if (seq !== _loadSeq) return;
+            set({
+              payments: ((data ?? []) as PendingPaymentRow[])
+                .map(rowToPayment)
+                .filter((p) => !_handled.has(p.id)),
+              houseId,
+              isLoading: false,
+              error: null,
+            });
+          } catch (err) {
+            captureError(err, { store: 'pendingPayments', houseId });
+            if (seq !== _loadSeq) return;
+            set({ isLoading: false, error: 'Could not load your recent payments.' });
+          }
+        },
+        dismiss: (id: string): Promise<void> =>
+          decide(id, 'dismissed', 'Could not hide that payment. Please try again.'),
+        keepPersonal: (id: string): Promise<void> =>
+          decide(id, 'personal', 'Could not save that payment. Please try again.'),
+        addAsBill: async (id: string, bill: NewBillFields): Promise<ConvertResult> => {
+          const scope = _scope;
+          const { data, error } = await supabase.rpc('add_pending_payment_as_bill', {
+            p_payment_id: id,
+            p_bill: bill,
           });
-          // We can't tell whether it went through: show the list as the database has it.
-          const { houseId } = get();
-          if (houseId && scope === _scope) void get().load(houseId);
-          throw new Error('Could not add the bill. Please try again.');
-        }
-        if (scope === _scope) {
-          _handled.add(id);
-          set({ payments: get().payments.filter((p) => p.id !== id) });
-        }
-        if (row.outcome === 'added' && row.bill_id)
-          return { outcome: 'added', billId: row.bill_id };
-        return { outcome: 'already' };
-      },
-    }),
+          const row = ((data ?? []) as Array<{ bill_id: string | null; outcome: string }>)[0];
+          if (error || !row) {
+            captureError(error ?? new Error('empty result'), {
+              store: 'pendingPayments',
+              context: 'add-as-bill',
+            });
+            // We can't tell whether it went through: show the list as the database has it.
+            const { houseId } = get();
+            if (houseId && scope === _scope) void get().load(houseId);
+            throw new Error('Could not add the bill. Please try again.');
+          }
+          if (scope === _scope) {
+            _handled.add(id);
+            set({ payments: get().payments.filter((p) => p.id !== id) });
+          }
+          if (row.outcome === 'added' && row.bill_id)
+            return { outcome: 'added', billId: row.bill_id };
+          return { outcome: 'already' };
+        },
+      };
+    },
     { name: 'pending-payments-store' }
   )
 );

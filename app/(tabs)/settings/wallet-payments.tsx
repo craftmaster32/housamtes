@@ -216,6 +216,8 @@ export default function WalletPaymentsScreen(): React.JSX.Element {
               t('wallet_payments.step3_6'),
               t('wallet_payments.step3_7'),
               t('wallet_payments.step3_8'),
+              t('wallet_payments.step3_9'),
+              t('wallet_payments.step3_10'),
             ] as string[]
           ).map((step, i) => (
             <View key={i} style={[styles.stepRow, i > 0 && styles.stepBorder]}>

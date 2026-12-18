@@ -22,6 +22,7 @@ interface PaymentRowProps {
   busy: boolean;
   disabled: boolean;
   onAdd: (payment: PendingPayment) => void;
+  onPersonal: (payment: PendingPayment) => void;
   onDismiss: (payment: PendingPayment) => void;
   styles: ReturnType<typeof makeStyles>;
 }
@@ -32,11 +33,13 @@ function PaymentRow({
   busy,
   disabled,
   onAdd,
+  onPersonal,
   onDismiss,
   styles,
 }: PaymentRowProps): React.JSX.Element {
   const { t } = useTranslation();
   const handleAdd = useCallback((): void => onAdd(payment), [onAdd, payment]);
+  const handlePersonal = useCallback((): void => onPersonal(payment), [onPersonal, payment]);
   const handleDismiss = useCallback((): void => onDismiss(payment), [onDismiss, payment]);
   return (
     <View style={styles.row}>
@@ -60,6 +63,18 @@ function PaymentRow({
         </Button>
         <Button
           size="sm"
+          variant="secondary"
+          onPress={handlePersonal}
+          disabled={disabled}
+          accessibilityLabel={t('pending_payments.personal_label', {
+            merchant: payment.merchant,
+            money,
+          })}
+        >
+          {t('pending_payments.personal')}
+        </Button>
+        <Button
+          size="sm"
           icon="add"
           onPress={handleAdd}
           loading={busy}
@@ -78,8 +93,9 @@ function PaymentRow({
 
 /**
  * Shows Apple Pay / Google Pay payments the phone reported that you haven't
- * added yet. One tap adds a payment as a bill (paid by you, split equally);
- * Dismiss hides it. Shows nothing when there are none. Only you see these.
+ * decided on yet. Shared adds it as a house bill (paid by you, split equally);
+ * Just me keeps it in your own spending only; Ignore hides it. Shows nothing
+ * when there are none. Only you see these.
  */
 export function PendingPaymentsPanel(): React.JSX.Element | null {
   const { t } = useTranslation();
@@ -93,6 +109,7 @@ export function PendingPaymentsPanel(): React.JSX.Element | null {
   const payments = loadedFor && loadedFor === houseId ? storePayments : [];
   const load = usePendingPaymentsStore((s) => s.load);
   const { addAsBill, dismiss } = usePendingPaymentActions();
+  const keepPersonal = usePendingPaymentsStore((s) => s.keepPersonal);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   // Refresh every time the Bills page comes into view (e.g. after tapping the
@@ -125,6 +142,17 @@ export function PendingPaymentsPanel(): React.JSX.Element | null {
     [addAsBill, t]
   );
 
+  const handlePersonal = useCallback(
+    async (payment: PendingPayment): Promise<void> => {
+      try {
+        await keepPersonal(payment.id);
+      } catch {
+        Alert.alert(t('common.error'), t('pending_payments.personal_error'));
+      }
+    },
+    [keepPersonal, t]
+  );
+
   const handleDismiss = useCallback(
     async (payment: PendingPayment): Promise<void> => {
       try {
@@ -155,6 +183,7 @@ export function PendingPaymentsPanel(): React.JSX.Element | null {
           busy={busyId === p.id}
           disabled={busyId !== null}
           onAdd={handleAdd}
+          onPersonal={handlePersonal}
           onDismiss={handleDismiss}
           styles={styles}
         />
@@ -179,15 +208,16 @@ function makeStyles(C: ColorTokens) {
     hint: { fontSize: mf(13), ...font.regular, color: C.textSecondary, lineHeight: mf(19) },
     row: {
       flexDirection: 'row',
+      flexWrap: 'wrap',
       alignItems: 'center',
       gap: sizes.sm,
       paddingTop: sizes.sm,
       borderTopWidth: 1,
       borderTopColor: C.border,
     },
-    rowText: { flex: 1, minWidth: 0 },
+    rowText: { flex: 1, minWidth: ms(120) },
     merchant: { fontSize: mf(15), ...font.semibold, color: C.textPrimary },
     money: { fontSize: mf(14), ...font.regular, color: C.textSecondary },
-    rowActions: { flexDirection: 'row', alignItems: 'center', gap: ms(4) },
+    rowActions: { flexDirection: 'row', alignItems: 'center', gap: ms(4), marginStart: 'auto' },
   });
 }

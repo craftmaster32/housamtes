@@ -23,7 +23,16 @@ interface CaptureModule {
     body: unknown,
     now?: Date
   ) => Promise<CaptureResult>;
+  choiceMessage: (
+    lang: 'en' | 'es' | 'he',
+    outcome: string,
+    p: { amount: number; currency: string; merchant: string; people?: number }
+  ) => string;
   MAX_PER_DAY: number;
+}
+interface SharedModule {
+  parseChoice: (v: unknown) => 'shared' | 'personal' | 'ignore' | null;
+  dayIn: (moment: Date | string, tz: string | null | undefined) => string;
 }
 
 // The shared push sender imports web-push the Deno way ('npm:…'); Jest can't
@@ -41,8 +50,12 @@ const {
   readBearerToken,
   paymentCapturedCopy,
   capturePayment,
+  choiceMessage,
   MAX_PER_DAY,
 } = jest.requireActual<CaptureModule>('../../supabase/functions/payment-capture/capture');
+const { parseChoice, dayIn } = jest.requireActual<SharedModule>(
+  '../../supabase/functions/payment-capture/shared'
+);
 
 interface Query extends PromiseLike<{ data: unknown; error: unknown }> {
   select: (cols?: string) => Query;
@@ -50,6 +63,8 @@ interface Query extends PromiseLike<{ data: unknown; error: unknown }> {
   eq: (k: string, v: unknown) => Query;
   in: (k: string, vs: unknown[]) => Query;
   gte: (k: string, v: string) => Query;
+  not: (k: string, op: string, v: unknown) => Query;
+  order: (k: string, o?: { ascending?: boolean }) => Query;
   limit: (n: number) => Query;
   single: () => Promise<{ data: unknown; error: unknown }>;
   maybeSingle: () => Promise<{ data: unknown; error: unknown }>;
@@ -74,15 +89,41 @@ function fakeSupabase(db: Db, failTable?: string): FakeSupabase {
           r.merchant === a.p_merchant &&
           new Date(String(r.created_at)).getTime() >= now - Number(a.p_window_seconds) * 1000
       );
-      if (dupe) return { data: [{ payment_id: dupe.id, outcome: 'duplicate' }], error: null };
+      if (dupe) {
+        return {
+          data: [{ payment_id: dupe.id, outcome: 'duplicate', bill_id: null }],
+          error: null,
+        };
+      }
       const today = mine.filter(
         (r) => new Date(String(r.created_at)).getTime() >= now - 24 * 3600 * 1000
       );
       if (today.length >= Number(a.p_max_per_day)) {
         return { data: [{ payment_id: null, outcome: 'limited' }], error: null };
       }
+      const status = (a.p_status as string | undefined) ?? 'pending';
+      if ((status === 'added') !== (a.p_bill != null)) {
+        return { data: null, error: { message: 'bill needed only for shared' } };
+      }
+      let billId: string | null = null;
+      if (a.p_bill) {
+        const b = a.p_bill as Row;
+        billId = `bill-${++idSeq}`;
+        (db.bills ??= []).push({
+          id: billId,
+          house_id: a.p_house_id,
+          title: b.title,
+          amount: a.p_amount,
+          paid_by: a.p_user_id,
+          split_between: b.split_between,
+          split_type: 'equal',
+          category: b.category,
+          date: b.date,
+        });
+      }
       const row: Row = {
         id: `pp-${++idSeq}`,
+        status,
         house_id: a.p_house_id,
         user_id: a.p_user_id,
         amount: a.p_amount,
@@ -93,15 +134,23 @@ function fakeSupabase(db: Db, failTable?: string): FakeSupabase {
         created_at: a.p_paid_at,
       };
       db.pending_payments.push(row);
-      return { data: [{ payment_id: row.id, outcome: 'created' }], error: null };
+      return { data: [{ payment_id: row.id, outcome: 'created', bill_id: billId }], error: null };
     },
     from(table: string): Query {
       const filters: Array<(r: Row) => boolean> = [];
       let inserted: Row | null = null;
       let limit = Infinity;
+      let sortKey: string | null = null;
+      let ascending = true;
       const err = failTable === table ? { message: 'boom' } : null;
-      const rows = (): Row[] =>
-        (db[table] ?? []).filter((r) => filters.every((f) => f(r))).slice(0, limit);
+      const rows = (): Row[] => {
+        const found = (db[table] ?? []).filter((r) => filters.every((f) => f(r)));
+        if (sortKey) {
+          const k = sortKey;
+          found.sort((x, y) => String(x[k]).localeCompare(String(y[k])) * (ascending ? 1 : -1));
+        }
+        return found.slice(0, limit);
+      };
       const where = (f: (r: Row) => boolean): Query => {
         filters.push(f);
         return q;
@@ -118,6 +167,13 @@ function fakeSupabase(db: Db, failTable?: string): FakeSupabase {
         eq: (k, v) => where((r) => r[k] === v),
         in: (k, vs) => where((r) => vs.includes(r[k])),
         gte: (k, v) => where((r) => r[k] != null && String(r[k]) >= v),
+        // Only `.not(col, 'is', null)` is used.
+        not: (k) => where((r) => r[k] != null),
+        order: (k, o) => {
+          sortKey = k;
+          ascending = o?.ascending ?? true;
+          return q;
+        },
         limit: (n) => {
           limit = n;
           return q;
@@ -240,7 +296,7 @@ describe('input cleaning', () => {
   it('writes the notification in each language', () => {
     const p = { amount: 42.5, currency: '₪', merchant: 'Shufersal' };
     expect(paymentCapturedCopy('en', p).body).toBe(
-      '₪42.50 at Shufersal. Add it to house bills? Tap to add it.'
+      '₪42.50 at Shufersal. Shared, just me or ignore? Tap to choose.'
     );
     expect(paymentCapturedCopy('he', p).body).toContain('₪42.50 ב-Shufersal');
     expect(paymentCapturedCopy('es', { ...p, amount: 7 }).body).toContain('₪7 en Shufersal');
@@ -270,7 +326,7 @@ describe('capturePayment', () => {
       paid_at: NOW.toISOString(),
     });
     expect(pushes().map((p) => p.to)).toEqual(['tok-lior']);
-    expect(pushes()[0].body).toBe('₪42.50 at Shufersal. Add it to house bills? Tap to add it.');
+    expect(pushes()[0].body).toBe('₪42.50 at Shufersal. Shared, just me or ignore? Tap to choose.');
     expect(pushes()[0].data).toMatchObject({ screen: 'bills', open: 'pending_payments' });
   });
 
@@ -389,5 +445,192 @@ describe('capturePayment', () => {
     );
     expect(res.status).toBe(500);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('choosing on the phone', () => {
+  function sharedDb(extra: Partial<Db> = {}): Db {
+    return baseDb({
+      house_members: [
+        { house_id: 'h1', user_id: 'lior', joined_at: '2026-01-01T08:00:00Z' },
+        { house_id: 'h1', user_id: 'dana', joined_at: '2026-02-01T08:00:00Z' },
+        // Joined after the payment day: not charged.
+        { house_id: 'h1', user_id: 'noa', joined_at: '2026-12-25T08:00:00Z' },
+      ],
+      former_members: [
+        // Moved out later today (Israel time): still pays for today.
+        { house_id: 'h1', user_id: 'tom', left_at: '2026-12-18T20:00:00Z' },
+        { house_id: 'h1', user_id: 'old', left_at: '2026-11-01T08:00:00Z' },
+      ],
+      houses: [{ id: 'h1', currency: '₪', timezone: 'Asia/Jerusalem' }],
+      expense_categories: [
+        { house_id: 'h1', name: 'Groceries' },
+        { house_id: 'h1', name: 'Other' },
+      ],
+      settlement_payments: [],
+      notification_preferences: [],
+      bills: [],
+      push_tokens: [
+        { house_id: 'h1', user_id: 'lior', token: 'tok-lior', language: 'en' },
+        { house_id: 'h1', user_id: 'dana', token: 'tok-dana', language: 'he' },
+        { house_id: 'h1', user_id: 'noa', token: 'tok-noa', language: 'en' },
+      ],
+      ...extra,
+    });
+  }
+
+  it('reads the menu word in English, Hebrew and Spanish', () => {
+    expect(parseChoice('Shared')).toBe('shared');
+    expect(parseChoice(' JUST ME ')).toBe('personal');
+    expect(parseChoice('🏠 Shared')).toBe('shared');
+    expect(parseChoice('רק אני')).toBe('personal');
+    expect(parseChoice('משותף')).toBe('shared');
+    expect(parseChoice('Ignorar')).toBe('ignore');
+    expect(parseChoice('maybe')).toBeNull();
+    expect(parseChoice(undefined)).toBeNull();
+  });
+
+  it('"Shared" makes the house bill right away and tells the others', async () => {
+    const db = sharedDb();
+    const res = await capturePayment(
+      fakeSupabase(db),
+      KEY,
+      { amount: '₪90', merchant: 'Shufersal Deal', choice: 'Shared' },
+      NOW
+    );
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: true, outcome: 'shared' });
+    expect(res.body.message).toBe('Added ₪90 at Shufersal Deal to house bills, split between 3.');
+    expect(db.bills).toHaveLength(1);
+    expect(db.bills[0]).toMatchObject({
+      house_id: 'h1',
+      title: 'Shufersal Deal',
+      amount: 90,
+      paid_by: 'lior',
+      category: 'Groceries',
+      date: '2026-12-18',
+      split_type: 'equal',
+    });
+    expect([...(db.bills[0].split_between as string[])].sort()).toEqual(['dana', 'lior', 'tom']);
+    expect(db.pending_payments[0].status).toBe('added');
+    // Everyone else who lives there gets the usual ping; the payer doesn't.
+    expect(
+      pushes()
+        .map((p) => p.to)
+        .sort()
+    ).toEqual(['tok-dana', 'tok-noa']);
+    expect(pushes().find((p) => p.to === 'tok-dana')?.body).toContain('Shufersal Deal');
+  });
+
+  it('respects housemates who turned off new-expense pings', async () => {
+    const db = sharedDb({
+      notification_preferences: [{ house_id: 'h1', user_id: 'noa', notify_bill_added: false }],
+    });
+    await capturePayment(
+      fakeSupabase(db),
+      KEY,
+      { amount: 20, merchant: 'X', choice: 'shared' },
+      NOW
+    );
+    expect(pushes().map((p) => p.to)).toEqual(['tok-dana']);
+  });
+
+  it('never makes two bills when the phone sends "Shared" twice', async () => {
+    const db = sharedDb();
+    const sb = fakeSupabase(db);
+    const body = { amount: '42', merchant: 'Pizza', choice: 'shared' };
+    await capturePayment(sb, KEY, body, NOW);
+    const again = await capturePayment(sb, KEY, body, new Date(NOW.getTime() + 30_000));
+    expect(again.body).toMatchObject({ outcome: 'duplicate', duplicate: true });
+    expect(db.bills).toHaveLength(1);
+  });
+
+  it('leaves a payment on an already settled day for the app (which warns first)', async () => {
+    const db = sharedDb({
+      settlement_payments: [{ house_id: 'h1', covers_until: '2026-12-20' }],
+    });
+    const res = await capturePayment(
+      fakeSupabase(db),
+      KEY,
+      { amount: 15, merchant: 'Pizza', choice: 'shared' },
+      NOW
+    );
+    expect(res.body.outcome).toBe('settled');
+    expect(db.bills).toHaveLength(0);
+    expect(db.pending_payments[0].status).toBe('pending');
+    expect(pushes().map((p) => p.to)).toEqual(['tok-lior']);
+  });
+
+  it('keeps the payment waiting if the bill cannot be worked out', async () => {
+    const db = sharedDb();
+    const res = await capturePayment(
+      fakeSupabase(db, 'former_members'),
+      KEY,
+      { amount: 15, merchant: 'Pizza', choice: 'shared' },
+      NOW
+    );
+    expect(res.body.outcome).toBe('pending');
+    expect(db.bills).toHaveLength(0);
+    expect(db.pending_payments[0].status).toBe('pending');
+  });
+
+  it('"Just me" saves it privately, with no bill and no pings', async () => {
+    const db = sharedDb();
+    const res = await capturePayment(
+      fakeSupabase(db),
+      KEY,
+      { amount: '₪31.90', merchant: 'Aroma', choice: 'Just me' },
+      NOW
+    );
+    expect(res.body).toMatchObject({ outcome: 'personal' });
+    expect(res.body.message).toBe('Saved ₪31.90 at Aroma to your own spending.');
+    expect(db.pending_payments[0]).toMatchObject({ status: 'personal', amount: 31.9 });
+    expect(db.bills).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('"Ignore" saves nothing, but still checks the key', async () => {
+    const db = sharedDb();
+    const ok = await capturePayment(
+      fakeSupabase(db),
+      KEY,
+      { amount: 5, merchant: 'X', choice: 'ignore' },
+      NOW
+    );
+    expect(ok.body).toMatchObject({ ok: true, outcome: 'ignored' });
+    expect(db.pending_payments).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const bad = await capturePayment(
+      fakeSupabase(db),
+      'nope',
+      { amount: 5, choice: 'ignore' },
+      NOW
+    );
+    expect(bad.status).toBe(401);
+  });
+
+  it('treats an unknown word as no choice: it waits and pings the payer', async () => {
+    const db = sharedDb();
+    const res = await capturePayment(
+      fakeSupabase(db),
+      KEY,
+      { amount: 5, merchant: 'X', choice: 'later' },
+      NOW
+    );
+    expect(res.body.outcome).toBe('pending');
+    expect(db.pending_payments[0].status).toBe('pending');
+    expect(pushes().map((p) => p.to)).toEqual(['tok-lior']);
+  });
+
+  it('answers in the payer’s language', () => {
+    const p = { amount: 12, currency: '₪', merchant: 'Aroma', people: 2 };
+    expect(choiceMessage('he', 'shared', p)).toBe('₪12 ב-Aroma נוסף לחשבונות הבית, מתחלק בין 2.');
+    expect(choiceMessage('es', 'personal', p)).toContain('gastos personales');
+  });
+
+  it('dates the bill in the house’s own time zone', () => {
+    // 23:30 UTC on the 18th is already the 19th in Israel.
+    expect(dayIn(new Date('2026-12-18T23:30:00Z'), 'Asia/Jerusalem')).toBe('2026-12-19');
+    expect(dayIn(new Date('2026-12-18T23:30:00Z'), 'Not/AZone')).toBe('2026-12-19');
   });
 });

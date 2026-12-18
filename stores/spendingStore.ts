@@ -3,7 +3,10 @@ import { devtools } from 'zustand/middleware';
 import { supabase } from '@lib/supabase';
 import { captureError } from '@lib/errorTracking';
 import { useAuthStore } from '@stores/authStore';
+import { format } from 'date-fns';
+import { useExpenseCategoriesStore } from '@stores/expenseCategoriesStore';
 import { membersOn, toMemberSpans } from '@utils/membership';
+import { defaultExpenseCategory, guessExpenseCategory } from '@utils/expenseCategory';
 import type { IoniconName } from '@/types/icons';
 
 // ── Category metadata ──────────────────────────────────────────────────────────
@@ -148,6 +151,20 @@ interface JsonBodyContext {
 type Frequency = 'monthly' | 'bimonthly' | 'quarterly';
 const FREQ_MONTHS: Record<Frequency, number> = { monthly: 1, bimonthly: 2, quarterly: 3 };
 
+/** The categories every house starts with, for guessing before the house's own load. */
+const STANDARD_CATEGORIES = [
+  'Rent',
+  'Electricity',
+  'Water',
+  'Internet',
+  'Groceries',
+  'Outside Food',
+  'Transport',
+  'Health',
+  'Entertainment',
+  'Other',
+];
+
 function toMonthKey(dateStr: string): string {
   return dateStr.slice(0, 7);
 }
@@ -290,7 +307,8 @@ export const useSpendingStore = create<SpendingStore>()(
             return d.toISOString().split('T')[0];
           })();
 
-          const [billsRes, paymentsRes, membersRes, formerRes] = await Promise.all([
+          const myId = useAuthStore.getState().profile?.id ?? null;
+          const [billsRes, paymentsRes, membersRes, formerRes, personalRes] = await Promise.all([
             supabase
               .from('bills')
               .select('id, title, amount, paid_by, split_between, date, category')
@@ -305,6 +323,16 @@ export const useSpendingStore = create<SpendingStore>()(
               .gte('paid_at', sixMonthsAgo),
             supabase.from('house_members').select('user_id, joined_at').eq('house_id', houseId),
             supabase.from('former_members').select('user_id, left_at').eq('house_id', houseId),
+            // Phone payments marked "Just me": private, so only in your own totals.
+            myId
+              ? supabase
+                  .from('pending_payments')
+                  .select('id, amount, merchant, paid_at')
+                  .eq('house_id', houseId)
+                  .eq('user_id', myId)
+                  .eq('status', 'personal')
+                  .gte('paid_at', sixMonthsAgo)
+              : Promise.resolve({ data: [], error: null }),
           ]);
           if (billsRes.error) throw billsRes.error;
           if (paymentsRes.error) throw paymentsRes.error;
@@ -418,6 +446,30 @@ export const useSpendingStore = create<SpendingStore>()(
               if (userFraction > 0) {
                 addToTally(tally, monthKey, cat, sliceAmt * userFraction);
               }
+            }
+          }
+
+          // ── "Just me" phone payments — all yours, never in the house view ──
+          // Missing them shouldn't hide the rest of your spending.
+          if (personalRes.error) {
+            captureError(personalRes.error, { store: 'spending', context: 'personal-payments' });
+          } else {
+            const loaded = useExpenseCategoriesStore.getState().categories.map((c) => c.name);
+            // Before the house's categories load, guess from the standard ones.
+            const names = loaded.length > 0 ? loaded : STANDARD_CATEGORIES;
+            for (const p of (personalRes.data ?? []) as Array<{
+              amount: number | string;
+              merchant: string;
+              paid_at: string;
+            }>) {
+              const when = new Date(p.paid_at);
+              if (Number.isNaN(when.getTime())) continue;
+              const cat = (
+                guessExpenseCategory(p.merchant, names) ||
+                defaultExpenseCategory(names) ||
+                'other'
+              ).toLowerCase();
+              addToTally(tally, format(when, 'yyyy-MM'), cat, Number(p.amount));
             }
           }
 

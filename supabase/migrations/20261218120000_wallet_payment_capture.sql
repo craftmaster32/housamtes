@@ -79,7 +79,10 @@ CREATE TABLE IF NOT EXISTS pending_payments (
   source      text NOT NULL DEFAULT 'apple_pay'
                 CHECK (source IN ('apple_pay', 'google_pay', 'other')),
   status      text NOT NULL DEFAULT 'pending'
-                CHECK (status IN ('pending', 'added', 'dismissed')),
+                -- pending = waiting for you; added = became a house bill;
+                -- personal = "just me", counts only in your own spending;
+                -- dismissed = not an expense to track.
+                CHECK (status IN ('pending', 'added', 'personal', 'dismissed')),
   paid_at     timestamptz NOT NULL DEFAULT now(),
   created_at  timestamptz DEFAULT now(),
   updated_at  timestamptz DEFAULT now()
@@ -104,17 +107,20 @@ CREATE POLICY "users can read own pending payments" ON pending_payments FOR SELE
     AND house_id IN (SELECT public.get_my_house_ids())
   );
 
--- You can mark your own payment as added or dismissed. Amount, shop and owner
--- are locked by the column grant below; status is limited by the CHECK.
+-- You can decide what a waiting payment is: added, just me, or dismissed.
+-- Only a waiting one, and never back to waiting, so a payment can't be turned
+-- into a bill twice. Amount, shop and owner are locked by the column grant below.
 DROP POLICY IF EXISTS "users can update own pending payments" ON pending_payments;
 CREATE POLICY "users can update own pending payments" ON pending_payments FOR UPDATE
   USING (
     user_id = (SELECT auth.uid())
     AND house_id IN (SELECT public.get_my_house_ids())
+    AND status = 'pending'
   )
   WITH CHECK (
     user_id = (SELECT auth.uid())
     AND house_id IN (SELECT public.get_my_house_ids())
+    AND status IN ('added', 'personal', 'dismissed')
   );
 
 -- No INSERT or DELETE policy: only the Edge Function (service role) adds rows,
@@ -128,6 +134,11 @@ GRANT UPDATE (status) ON pending_payments TO authenticated;
 -- check, the daily cap and the insert happen one request at a time, so two
 -- identical requests give one row. Returns the row id and what happened:
 -- 'created', 'duplicate' (same amount + shop recently) or 'limited' (daily cap).
+--
+-- p_status is what the person chose on the phone: 'pending' (ask me later),
+-- 'personal' (just me) or 'added' (shared). For 'added', p_bill holds the bill
+-- (worked out by the Edge Function) and the bill is made in the same locked
+-- step, so a payment reported twice never becomes two bills.
 CREATE OR REPLACE FUNCTION public.capture_pending_payment(
   p_user_id        uuid,
   p_house_id       uuid,
@@ -137,16 +148,26 @@ CREATE OR REPLACE FUNCTION public.capture_pending_payment(
   p_source         text,
   p_paid_at        timestamptz,
   p_window_seconds integer,
-  p_max_per_day    integer
+  p_max_per_day    integer,
+  p_status         text  DEFAULT 'pending',
+  p_bill           jsonb DEFAULT NULL
 )
-RETURNS TABLE (payment_id uuid, outcome text)
+RETURNS TABLE (payment_id uuid, outcome text, bill_id uuid)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
   v_id uuid;
+  v_bill_id uuid;
 BEGIN
+  IF p_status NOT IN ('pending', 'personal', 'added') THEN
+    RAISE EXCEPTION 'Unknown payment status';
+  END IF;
+  IF (p_status = 'added') <> (p_bill IS NOT NULL) THEN
+    RAISE EXCEPTION 'A shared payment needs its bill, and only a shared one';
+  END IF;
+
   PERFORM pg_advisory_xact_lock(hashtext('pending_payments:' || p_user_id::text));
 
   SELECT pp.id INTO v_id
@@ -158,30 +179,40 @@ BEGIN
   ORDER BY pp.created_at DESC
   LIMIT 1;
   IF v_id IS NOT NULL THEN
-    RETURN QUERY SELECT v_id, 'duplicate'::text;
+    RETURN QUERY SELECT v_id, 'duplicate'::text, NULL::uuid;
     RETURN;
   END IF;
 
   IF (SELECT count(*) FROM pending_payments pp
       WHERE pp.user_id = p_user_id AND pp.created_at >= now() - interval '24 hours')
      >= p_max_per_day THEN
-    RETURN QUERY SELECT NULL::uuid, 'limited'::text;
+    RETURN QUERY SELECT NULL::uuid, 'limited'::text, NULL::uuid;
     RETURN;
   END IF;
 
-  INSERT INTO pending_payments (house_id, user_id, amount, merchant, card, source, paid_at)
-  VALUES (p_house_id, p_user_id, p_amount, p_merchant, p_card, p_source, p_paid_at)
+  IF p_bill IS NOT NULL THEN
+    -- The payer is always the person whose key it is; the amount is the payment's.
+    INSERT INTO bills (house_id, title, amount, paid_by, split_between, split_amounts,
+                       split_type, category, date)
+    SELECT p_house_id, r.title, p_amount, p_user_id, r.split_between, NULL,
+           'equal', r.category, r.date
+    FROM jsonb_populate_record(NULL::bills, p_bill) r
+    RETURNING id INTO v_bill_id;
+  END IF;
+
+  INSERT INTO pending_payments (house_id, user_id, amount, merchant, card, source, paid_at, status)
+  VALUES (p_house_id, p_user_id, p_amount, p_merchant, p_card, p_source, p_paid_at, p_status)
   RETURNING id INTO v_id;
 
-  RETURN QUERY SELECT v_id, 'created'::text;
+  RETURN QUERY SELECT v_id, 'created'::text, v_bill_id;
 END;
 $$;
 
 REVOKE ALL ON FUNCTION public.capture_pending_payment(
-  uuid, uuid, numeric, text, text, text, timestamptz, integer, integer
+  uuid, uuid, numeric, text, text, text, timestamptz, integer, integer, text, jsonb
 ) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.capture_pending_payment(
-  uuid, uuid, numeric, text, text, text, timestamptz, integer, integer
+  uuid, uuid, numeric, text, text, text, timestamptz, integer, integer, text, jsonb
 ) TO service_role;
 
 -- ── Turn a payment into a bill, all or nothing ───────────────────────────────
@@ -201,11 +232,18 @@ DECLARE
   v_payment pending_payments%ROWTYPE;
   v_bill_id uuid;
 BEGIN
+  -- Locking needs the update rule, which only allows a waiting payment. So a
+  -- payment already decided (by another tap, phone or the Shortcut) isn't
+  -- lockable: tell that apart from one that doesn't exist.
   SELECT * INTO v_payment
   FROM pending_payments
   WHERE id = p_payment_id AND user_id = auth.uid()
   FOR UPDATE;
   IF NOT FOUND THEN
+    IF EXISTS (SELECT 1 FROM pending_payments WHERE id = p_payment_id AND user_id = auth.uid()) THEN
+      RETURN QUERY SELECT NULL::uuid, 'already'::text;
+      RETURN;
+    END IF;
     RAISE EXCEPTION 'Payment not found';
   END IF;
   IF v_payment.status <> 'pending' THEN
