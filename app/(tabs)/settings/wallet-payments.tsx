@@ -6,7 +6,7 @@ import { LoadingSpinner } from '@components/shared/LoadingSpinner';
 import { Ionicons } from '@expo/vector-icons';
 import { goBack } from '@stores/navigationStore';
 import { useTranslation } from 'react-i18next';
-import { supabase } from '@lib/supabase';
+import { supabase, SUPABASE_URL } from '@lib/supabase';
 import { captureError } from '@lib/errorTracking';
 import { useAuthStore } from '@stores/authStore';
 import { Alert } from '@lib/alert';
@@ -18,7 +18,6 @@ import { useLanguageStore } from '@stores/languageStore';
 import { isRTL } from '@lib/i18n';
 
 import { mf, ms } from '@utils/responsive';
-const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
 const FUNCTION_URL = `${SUPABASE_URL}/functions/v1/payment-capture`;
 
 /**
