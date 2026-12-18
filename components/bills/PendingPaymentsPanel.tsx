@@ -87,7 +87,10 @@ export function PendingPaymentsPanel(): React.JSX.Element | null {
   const styles = useMemo(() => makeStyles(C), [C]);
   const houseId = useAuthStore((s) => s.houseId);
   const currencyCode = useSettingsStore((s) => s.currencyCode);
-  const payments = usePendingPaymentsStore((s) => s.payments);
+  const storePayments = usePendingPaymentsStore((s) => s.payments);
+  const loadedFor = usePendingPaymentsStore((s) => s.houseId);
+  // Only ever show payments loaded for the house you're in now.
+  const payments = loadedFor && loadedFor === houseId ? storePayments : [];
   const load = usePendingPaymentsStore((s) => s.load);
   const { addAsBill, dismiss } = usePendingPaymentActions();
   const [busyId, setBusyId] = useState<string | null>(null);

@@ -41,36 +41,48 @@ function rowToPayment(r: PendingPaymentRow): PendingPayment {
 
 interface PendingPaymentsStore {
   payments: PendingPayment[];
+  /** The house the current `payments` belong to (null = none loaded). */
+  houseId: string | null;
   isLoading: boolean;
   error: string | null;
   clearError: () => void;
   load: (houseId: string) => Promise<void>;
+  /** Forget everything (sign-out, house switch) so nobody sees another person's payments. */
+  reset: () => void;
   /** Hide a payment for good (it wasn't a house expense). */
   dismiss: (id: string) => Promise<void>;
-  /** Mark a payment as turned into a bill, so it stops showing. */
-  markAdded: (id: string) => Promise<void>;
+  /**
+   * Reserve a payment before turning it into a bill: marks it `added` only if it
+   * is still pending, so a second tap (or a second phone) can never bill it twice.
+   * Resolves false when it was already handled.
+   */
+  claim: (id: string) => Promise<boolean>;
+  /** Undo a claim when the bill could not be saved, so the payment shows again. */
+  release: (id: string) => Promise<void>;
 }
 
 let _loadSeq = 0;
 
-async function setStatus(id: string, status: 'added' | 'dismissed'): Promise<void> {
-  const { error } = await supabase
-    .from('pending_payments')
-    .update({ status })
-    .eq('id', id)
-    .eq('status', 'pending');
-  if (error) throw error;
+function byNewest(a: PendingPayment, b: PendingPayment): number {
+  return b.paidAt.localeCompare(a.paidAt);
 }
 
 export const usePendingPaymentsStore = create<PendingPaymentsStore>()(
   devtools(
     (set, get) => ({
       payments: [],
+      houseId: null,
       isLoading: false,
       error: null,
       clearError: (): void => set({ error: null }),
+      reset: (): void => {
+        ++_loadSeq; // drop any load still in flight
+        set({ payments: [], houseId: null, isLoading: false, error: null });
+      },
       load: async (houseId: string): Promise<void> => {
         const seq = ++_loadSeq;
+        // Never show rows from another house while (or if) this load runs.
+        if (get().houseId !== houseId) set({ payments: [], houseId });
         set({ isLoading: true });
         try {
           const { data, error } = await supabase
@@ -84,6 +96,7 @@ export const usePendingPaymentsStore = create<PendingPaymentsStore>()(
           if (seq !== _loadSeq) return;
           set({
             payments: ((data ?? []) as PendingPaymentRow[]).map(rowToPayment),
+            houseId,
             isLoading: false,
             error: null,
           });
@@ -94,35 +107,52 @@ export const usePendingPaymentsStore = create<PendingPaymentsStore>()(
         }
       },
       dismiss: async (id: string): Promise<void> => {
-        const before = get().payments;
-        set({ payments: before.filter((p) => p.id !== id) });
-        try {
-          await setStatus(id, 'dismissed');
-        } catch (err) {
-          captureError(err, { store: 'pendingPayments', context: 'dismiss' });
-          // Put it back where it was so nothing silently disappears.
-          set({
-            payments: before.filter(
-              (p) => p.id === id || get().payments.some((q) => q.id === p.id)
-            ),
-            error: 'Could not hide that payment. Please try again.',
-          });
+        const removed = get().payments.find((p) => p.id === id);
+        set({ payments: get().payments.filter((p) => p.id !== id) });
+        const { error } = await supabase
+          .from('pending_payments')
+          .update({ status: 'dismissed' })
+          .eq('id', id)
+          .eq('status', 'pending');
+        if (error) {
+          captureError(error, { store: 'pendingPayments', context: 'dismiss' });
+          // Put it back (into the list as it is now) so nothing silently disappears.
+          const current = get().payments;
+          if (removed && !current.some((p) => p.id === id)) {
+            set({ payments: [...current, removed].sort(byNewest) });
+          }
+          set({ error: 'Could not hide that payment. Please try again.' });
           throw new Error('Could not hide that payment. Please try again.');
         }
       },
-      markAdded: async (id: string): Promise<void> => {
+      claim: async (id: string): Promise<boolean> => {
+        const { data, error } = await supabase
+          .from('pending_payments')
+          .update({ status: 'added' })
+          .eq('id', id)
+          .eq('status', 'pending')
+          .select('id');
+        if (error) {
+          captureError(error, { store: 'pendingPayments', context: 'claim' });
+          throw new Error('Could not add the bill. Please try again.');
+        }
+        // Either way it no longer waits: we hold it now, or it was already handled.
         set({ payments: get().payments.filter((p) => p.id !== id) });
-        // The bill already exists, so never bring the payment back (that would
-        // invite adding it twice). Try twice before giving up quietly.
+        return ((data ?? []) as unknown[]).length > 0;
+      },
+      release: async (id: string): Promise<void> => {
         for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            await setStatus(id, 'added');
+          const { error } = await supabase
+            .from('pending_payments')
+            .update({ status: 'pending' })
+            .eq('id', id)
+            .eq('status', 'added');
+          if (!error) {
+            const { houseId } = get();
+            if (houseId) await get().load(houseId);
             return;
-          } catch (err) {
-            if (attempt === 1) {
-              captureError(err, { store: 'pendingPayments', context: 'mark-added' });
-            }
           }
+          if (attempt === 1) captureError(error, { store: 'pendingPayments', context: 'release' });
         }
       },
     }),

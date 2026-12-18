@@ -61,14 +61,28 @@ export default function WalletPaymentsScreen(): React.JSX.Element {
     };
   }, [userId]);
 
+  // On the web, sharing can be unsupported, and closing the share sheet counts
+  // as an error. Ignore the close; for anything else show the text to copy.
+  const shareText = useCallback(
+    async (message: string): Promise<void> => {
+      try {
+        await Share.share({ message });
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        Alert.alert(t('wallet_payments.share_failed'), message);
+      }
+    },
+    [t]
+  );
+
   const handleShareToken = useCallback(async (): Promise<void> => {
     if (!token) return;
-    await Share.share({ message: token });
-  }, [token]);
+    await shareText(token);
+  }, [token, shareText]);
 
   const handleShareUrl = useCallback(async (): Promise<void> => {
-    await Share.share({ message: FUNCTION_URL });
-  }, []);
+    await shareText(FUNCTION_URL);
+  }, [shareText]);
 
   const handleRegenerate = useCallback((): void => {
     Alert.alert(t('wallet_payments.reset_title'), t('wallet_payments.reset_body'), [
@@ -166,7 +180,9 @@ export default function WalletPaymentsScreen(): React.JSX.Element {
               </View>
             </>
           ) : (
-            <Text style={styles.errorText}>{t('wallet_payments.load_error')}</Text>
+            <Text style={styles.errorText} selectable>
+              {t('wallet_payments.load_error')}
+            </Text>
           )}
         </View>
 

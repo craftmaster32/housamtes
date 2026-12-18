@@ -10,6 +10,38 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { capturePayment, readBearerToken } from './capture.ts';
 
+const MAX_BODY_BYTES = 4000;
+
+/**
+ * Reads the body but stops (and returns null) once it passes `maxBytes`, so a
+ * huge upload is never held in memory — anyone can call this address.
+ */
+async function readLimited(req: Request, maxBytes: number): Promise<string | null> {
+  const declared = Number(req.headers.get('content-length') ?? '0');
+  if (declared > maxBytes) return null;
+  if (!req.body) return '';
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    bytes.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -26,10 +58,15 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return json({ error: 'Server configuration error' }, 500);
   }
 
+  let text: string | null;
+  try {
+    text = await readLimited(req, MAX_BODY_BYTES);
+  } catch {
+    return json({ error: 'Could not read request' }, 400);
+  }
+  if (text === null) return json({ error: 'Request too large' }, 413);
   let body: unknown = {};
   try {
-    const text = await req.text();
-    if (text.length > 4000) return json({ error: 'Request too large' }, 413);
     body = text ? JSON.parse(text) : {};
   } catch {
     return json({ error: 'Body must be JSON' }, 400);

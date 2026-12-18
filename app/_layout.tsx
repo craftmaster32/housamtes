@@ -437,6 +437,8 @@ export default function RootLayout(): React.JSX.Element | null {
     );
     return (): void => {
       cancelWaves();
+      // Private to the signed-in person: never carry them over to someone else.
+      usePendingPaymentsStore.getState().reset();
       useHousematesStore.getState().unsubscribe();
       useBillsStore.getState().unsubscribe();
       useRecurringBillsStore.getState().unsubscribe();

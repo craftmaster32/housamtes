@@ -2353,6 +2353,7 @@
     "step3_7": "מוסיפים שדה טקסט בשם merchant עם \"קלט קיצור דרך\" ← \"סוחר\". אפשר גם card עם \"קלט קיצור דרך\" ← \"כרטיס\".",
     "step3_8": "לוחצים \"סיום\". בפעם הבאה שתשלמו עם הטלפון, Housemates ישאל אם להוסיף. ההתראות צריכות להיות פעילות.",
     "android_title": "אנדרואיד (GOOGLE PAY)",
-    "android_body": "באנדרואיד אין קיצור דרך מובנה לזה. אפליקציית עזר חינמית כמו MacroDroid יכולה לעשות את זה: כש-Google Wallet מציג התראת תשלום, שולחים בקשת HTTP POST לכתובת למעלה עם אותה כותרת Authorization וגוף JSON: merchant = כותרת ההתראה, amount = טקסט ההתראה, source = google_pay."
+    "android_body": "באנדרואיד אין קיצור דרך מובנה לזה. אפליקציית עזר חינמית כמו MacroDroid יכולה לעשות את זה: כש-Google Wallet מציג התראת תשלום, שולחים בקשת HTTP POST לכתובת למעלה עם אותה כותרת Authorization וגוף JSON: merchant = כותרת ההתראה, amount = טקסט ההתראה, source = google_pay.",
+    "share_failed": "העתיקו את זה ידנית"
   }
 }

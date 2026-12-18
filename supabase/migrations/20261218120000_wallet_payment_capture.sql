@@ -122,3 +122,64 @@ CREATE POLICY "users can update own pending payments" ON pending_payments FOR UP
 REVOKE ALL ON pending_payments FROM anon, authenticated;
 GRANT SELECT ON pending_payments TO authenticated;
 GRANT UPDATE (status) ON pending_payments TO authenticated;
+
+-- ── Save one captured payment safely ─────────────────────────────────────────
+-- Apple's trigger can fire twice at once. A per-user lock makes the duplicate
+-- check, the daily cap and the insert happen one request at a time, so two
+-- identical requests give one row. Returns the row id and what happened:
+-- 'created', 'duplicate' (same amount + shop recently) or 'limited' (daily cap).
+CREATE OR REPLACE FUNCTION public.capture_pending_payment(
+  p_user_id        uuid,
+  p_house_id       uuid,
+  p_amount         numeric,
+  p_merchant       text,
+  p_card           text,
+  p_source         text,
+  p_paid_at        timestamptz,
+  p_window_seconds integer,
+  p_max_per_day    integer
+)
+RETURNS TABLE (payment_id uuid, outcome text)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_id uuid;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('pending_payments:' || p_user_id::text));
+
+  SELECT pp.id INTO v_id
+  FROM pending_payments pp
+  WHERE pp.user_id = p_user_id
+    AND pp.amount = p_amount
+    AND pp.merchant = p_merchant
+    AND pp.created_at >= now() - make_interval(secs => p_window_seconds)
+  ORDER BY pp.created_at DESC
+  LIMIT 1;
+  IF v_id IS NOT NULL THEN
+    RETURN QUERY SELECT v_id, 'duplicate'::text;
+    RETURN;
+  END IF;
+
+  IF (SELECT count(*) FROM pending_payments pp
+      WHERE pp.user_id = p_user_id AND pp.created_at >= now() - interval '24 hours')
+     >= p_max_per_day THEN
+    RETURN QUERY SELECT NULL::uuid, 'limited'::text;
+    RETURN;
+  END IF;
+
+  INSERT INTO pending_payments (house_id, user_id, amount, merchant, card, source, paid_at)
+  VALUES (p_house_id, p_user_id, p_amount, p_merchant, p_card, p_source, p_paid_at)
+  RETURNING id INTO v_id;
+
+  RETURN QUERY SELECT v_id, 'created'::text;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.capture_pending_payment(
+  uuid, uuid, numeric, text, text, text, timestamptz, integer, integer
+) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.capture_pending_payment(
+  uuid, uuid, numeric, text, text, text, timestamptz, integer, integer
+) TO service_role;

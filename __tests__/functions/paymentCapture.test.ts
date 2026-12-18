@@ -56,11 +56,45 @@ interface Query extends PromiseLike<{ data: unknown; error: unknown }> {
 }
 interface FakeSupabase {
   from: (table: string) => Query;
+  rpc: (fn: string, args: Row) => Promise<{ data: unknown; error: unknown }>;
 }
 
 let idSeq = 0;
 function fakeSupabase(db: Db, failTable?: string): FakeSupabase {
   return {
+    // Stands in for capture_pending_payment (same rules; its lock and SQL were
+    // checked on Postgres). Uses p_paid_at as "now" so tests can move time.
+    async rpc(_fn: string, a: Row): Promise<{ data: unknown; error: unknown }> {
+      if (failTable === 'pending_payments') return { data: null, error: { message: 'boom' } };
+      const now = new Date(String(a.p_paid_at)).getTime();
+      const mine = (db.pending_payments ??= []).filter((r) => r.user_id === a.p_user_id);
+      const dupe = mine.find(
+        (r) =>
+          Number(r.amount) === a.p_amount &&
+          r.merchant === a.p_merchant &&
+          new Date(String(r.created_at)).getTime() >= now - Number(a.p_window_seconds) * 1000
+      );
+      if (dupe) return { data: [{ payment_id: dupe.id, outcome: 'duplicate' }], error: null };
+      const today = mine.filter(
+        (r) => new Date(String(r.created_at)).getTime() >= now - 24 * 3600 * 1000
+      );
+      if (today.length >= Number(a.p_max_per_day)) {
+        return { data: [{ payment_id: null, outcome: 'limited' }], error: null };
+      }
+      const row: Row = {
+        id: `pp-${++idSeq}`,
+        house_id: a.p_house_id,
+        user_id: a.p_user_id,
+        amount: a.p_amount,
+        merchant: a.p_merchant,
+        card: a.p_card,
+        source: a.p_source,
+        paid_at: a.p_paid_at,
+        created_at: a.p_paid_at,
+      };
+      db.pending_payments.push(row);
+      return { data: [{ payment_id: row.id, outcome: 'created' }], error: null };
+    },
     from(table: string): Query {
       const filters: Array<(r: Row) => boolean> = [];
       let inserted: Row | null = null;
@@ -296,6 +330,20 @@ describe('capturePayment', () => {
       new Date(NOW.getTime() + 5 * 60_000)
     );
     expect(db.pending_payments).toHaveLength(2);
+  });
+
+  it('makes one payment when the phone sends the same one twice at once', async () => {
+    const db = baseDb();
+    const sb = fakeSupabase(db);
+    const body = { amount: '42.50', merchant: 'Shufersal' };
+    const [a, b] = await Promise.all([
+      capturePayment(sb, KEY, body, NOW),
+      capturePayment(sb, KEY, body, NOW),
+    ]);
+    expect(db.pending_payments).toHaveLength(1);
+    expect([a.body.duplicate, b.body.duplicate].filter(Boolean)).toHaveLength(1);
+    expect(a.body.id).toBe(b.body.id);
+    expect(pushes()).toHaveLength(1);
   });
 
   it('stops after the daily cap so a leaked key cannot flood notifications', async () => {

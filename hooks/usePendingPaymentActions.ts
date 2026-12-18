@@ -10,7 +10,8 @@ import { defaultSplitOn, toMemberSpans } from '@utils/membership';
 import { defaultExpenseCategory, guessExpenseCategory } from '@utils/expenseCategory';
 import { captureError } from '@lib/errorTracking';
 
-export type AddPaymentResult = 'added' | 'cancelled';
+/** added = bill made; cancelled = you said no; already = it was handled elsewhere (another tap or phone). */
+export type AddPaymentResult = 'added' | 'cancelled' | 'already';
 
 export interface PendingPaymentActions {
   /**
@@ -30,7 +31,8 @@ export function paymentDay(paidAt: string): string {
 
 export function usePendingPaymentActions(): PendingPaymentActions {
   const addBill = useBillsStore((s) => s.addBill);
-  const markAdded = usePendingPaymentsStore((s) => s.markAdded);
+  const claim = usePendingPaymentsStore((s) => s.claim);
+  const release = usePendingPaymentsStore((s) => s.release);
   const dismissPayment = usePendingPaymentsStore((s) => s.dismiss);
   const settledGuard = useSettledPeriodGuard();
 
@@ -56,6 +58,10 @@ export function usePendingPaymentActions(): PendingPaymentActions {
       const check = await settledGuard.confirmChange(date);
       if (!check.proceed) return 'cancelled';
 
+      // Reserve the payment first, so it can only ever become one bill — even
+      // if the network drops right after the bill is saved.
+      if (!(await claim(payment.id))) return 'already';
+
       try {
         await addBill(
           {
@@ -73,13 +79,14 @@ export function usePendingPaymentActions(): PendingPaymentActions {
         );
       } catch (err) {
         captureError(err, { context: 'pending-payment-add', houseId, userId: myId });
+        // No bill was made: put the payment back so it can be added again.
+        await release(payment.id);
         throw err instanceof Error ? err : new Error('Could not add the bill. Please try again.');
       }
       if (check.settled) settledGuard.notifyChange(payment.merchant);
-      await markAdded(payment.id);
       return 'added';
     },
-    [addBill, markAdded, settledGuard]
+    [addBill, claim, release, settledGuard]
   );
 
   const dismiss = useCallback(

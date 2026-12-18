@@ -173,48 +173,32 @@ export async function capturePayment(
   const houseId = ((memberRows ?? []) as Array<{ house_id: string }>)[0]?.house_id;
   if (!houseId) return { status: 409, body: { error: 'You are not in a house yet' } };
 
-  // Recent captures: used for the duplicate check and the daily cap.
-  const dayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
-  const { data: recentRows, error: recentErr } = await supabase
-    .from('pending_payments')
-    .select('id, amount, merchant, created_at')
-    .eq('user_id', userId)
-    .gte('created_at', dayAgo);
-  if (recentErr) return { status: 500, body: { error: 'Could not save payment' } };
-  const recent = (recentRows ?? []) as Array<{
-    id: string;
-    amount: number | string;
-    merchant: string;
-    created_at: string;
-  }>;
-
-  const dupeSince = now.getTime() - DUPLICATE_WINDOW_MS;
-  const duplicate = recent.find(
-    (r) =>
-      Number(r.amount) === amount &&
-      r.merchant === merchant &&
-      new Date(r.created_at).getTime() >= dupeSince
-  );
-  if (duplicate) return { status: 200, body: { ok: true, id: duplicate.id, duplicate: true } };
-  if (recent.length >= MAX_PER_DAY) {
+  // Duplicate check, daily cap and insert run as one locked step in the
+  // database, so two identical requests arriving together make one row.
+  const { data: rpcRows, error: rpcErr } = await supabase.rpc('capture_pending_payment', {
+    p_user_id: userId,
+    p_house_id: houseId,
+    p_amount: amount,
+    p_merchant: merchant,
+    p_card: card,
+    p_source: source,
+    p_paid_at: now.toISOString(),
+    p_window_seconds: DUPLICATE_WINDOW_MS / 1000,
+    p_max_per_day: MAX_PER_DAY,
+  });
+  if (rpcErr) return { status: 500, body: { error: 'Could not save payment' } };
+  const saved = ((rpcRows ?? []) as Array<{ payment_id: string | null; outcome: string }>)[0];
+  if (!saved) return { status: 500, body: { error: 'Could not save payment' } };
+  if (saved.outcome === 'limited') {
     return { status: 429, body: { error: 'Too many payments today' } };
   }
-
-  const { data: inserted, error: insertErr } = await supabase
-    .from('pending_payments')
-    .insert({
-      house_id: houseId,
-      user_id: userId,
-      amount,
-      merchant,
-      card,
-      source,
-      paid_at: now.toISOString(),
-    })
-    .select('id')
-    .single();
-  if (insertErr || !inserted) return { status: 500, body: { error: 'Could not save payment' } };
-  const id = (inserted as { id: string }).id;
+  if (saved.outcome === 'duplicate') {
+    return { status: 200, body: { ok: true, id: saved.payment_id, duplicate: true } };
+  }
+  if (saved.outcome !== 'created' || !saved.payment_id) {
+    return { status: 500, body: { error: 'Could not save payment' } };
+  }
+  const id = saved.payment_id;
 
   // Ping only the person who paid. A failed ping doesn't lose the payment —
   // it still waits on the Bills screen.

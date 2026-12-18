@@ -2353,6 +2353,7 @@
     "step3_7": "Add a Text field called merchant, set to Shortcut Input → Merchant. Optional: card, set to Shortcut Input → Card.",
     "step3_8": "Tap Done. Next time you tap your phone to pay, Housemates will ask if you want to add it. Notifications must be on.",
     "android_title": "ANDROID (GOOGLE PAY)",
-    "android_body": "Android has no built-in Shortcut for this. A free helper app like MacroDroid can do it: when Google Wallet shows a payment notification, send an HTTP POST to the address above with the same Authorization header and a JSON body: merchant = the notification title, amount = the notification text, source = google_pay."
+    "android_body": "Android has no built-in Shortcut for this. A free helper app like MacroDroid can do it: when Google Wallet shows a payment notification, send an HTTP POST to the address above with the same Authorization header and a JSON body: merchant = the notification title, amount = the notification text, source = google_pay.",
+    "share_failed": "Copy this by hand"
   }
 }

@@ -2353,6 +2353,7 @@
     "step3_7": "Añade un campo de texto llamado merchant con Entrada del atajo → Comercio. Opcional: card con Entrada del atajo → Tarjeta.",
     "step3_8": "Toca OK. La próxima vez que pagues con el móvil, Housemates te preguntará si quieres añadirlo. Las notificaciones deben estar activadas.",
     "android_title": "ANDROID (GOOGLE PAY)",
-    "android_body": "Android no tiene un atajo integrado para esto. Una app gratuita como MacroDroid puede hacerlo: cuando Google Wallet muestre una notificación de pago, envía un HTTP POST a la dirección de arriba con el mismo encabezado Authorization y un cuerpo JSON: merchant = el título de la notificación, amount = el texto de la notificación, source = google_pay."
+    "android_body": "Android no tiene un atajo integrado para esto. Una app gratuita como MacroDroid puede hacerlo: cuando Google Wallet muestre una notificación de pago, envía un HTTP POST a la dirección de arriba con el mismo encabezado Authorization y un cuerpo JSON: merchant = el título de la notificación, amount = el texto de la notificación, source = google_pay.",
+    "share_failed": "Cópialo a mano"
   }
 }
