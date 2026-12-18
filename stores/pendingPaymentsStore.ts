@@ -119,7 +119,11 @@ export const usePendingPaymentsStore = create<PendingPaymentsStore>()(
           set({ error: failMessage });
           throw new Error(failMessage);
         }
-        if (scope === _scope) _handled.add(id);
+        if (scope === _scope) {
+          _handled.add(id);
+          // A load that finished meanwhile may have put it back: take it off again.
+          set({ payments: get().payments.filter((p) => p.id !== id) });
+        }
       };
 
       return {

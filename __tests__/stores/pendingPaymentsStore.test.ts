@@ -99,6 +99,28 @@ describe('pendingPaymentsStore', () => {
     expect(usePendingPaymentsStore.getState().payments.map((p) => p.id)).toEqual(['p1']);
   });
 
+  it('takes a "just me" payment off again if a reload put it back meanwhile', async () => {
+    usePendingPaymentsStore.setState({
+      houseId: 'house-1',
+      payments: [
+        { id: 'p1', amount: 5, merchant: 'A', card: null, source: 'apple_pay', paidAt: '' },
+      ],
+    });
+    const saving = dbResult({ data: null, error: null });
+    (saving as { then: unknown }).then = (res: (v: unknown) => unknown): Promise<unknown> => {
+      // A reload finishes while the save is on its way and still lists p1.
+      usePendingPaymentsStore.setState({
+        payments: [
+          { id: 'p1', amount: 5, merchant: 'A', card: null, source: 'apple_pay', paidAt: '' },
+        ],
+      });
+      return Promise.resolve({ data: null, error: null }).then(res);
+    };
+    mockFrom.mockReturnValue(saving);
+    await usePendingPaymentsStore.getState().keepPersonal('p1');
+    expect(usePendingPaymentsStore.getState().payments).toEqual([]);
+  });
+
   it('brings a "just me" payment back when saving it fails', async () => {
     usePendingPaymentsStore.setState({
       payments: [

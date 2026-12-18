@@ -248,11 +248,14 @@ export async function capturePayment(
   const houseId = ((memberRows ?? []) as Array<{ house_id: string }>)[0]?.house_id;
   if (!houseId) return { status: 409, body: { error: 'You are not in a house yet' } };
 
-  const { data: houseRow } = await supabase
+  const { data: houseRow, error: houseErr } = await supabase
     .from('houses')
     .select('currency, timezone')
     .eq('id', houseId)
     .maybeSingle();
+  // Without the house's time zone the bill's date could be a day off, so a
+  // "Shared" payment then waits for the app instead (see below).
+  const houseKnown = !houseErr && !!houseRow;
   const house = (houseRow ?? {}) as { currency?: string | null; timezone?: string | null };
   const currency = house.currency ?? '₪';
 
@@ -285,7 +288,7 @@ export async function capturePayment(
   let status: 'pending' | 'personal' | 'added' = choice === 'personal' ? 'personal' : 'pending';
   let bill: SharedBill | null = null;
   let settled = false;
-  if (choice === 'shared') {
+  if (choice === 'shared' && houseKnown) {
     const plan = await planSharedBill(supabase, {
       userId,
       houseId,
@@ -331,7 +334,15 @@ export async function capturePayment(
   if (saved.outcome === 'duplicate') {
     return reply('duplicate', { id: saved.payment_id, duplicate: true });
   }
-  if (saved.outcome !== 'created' || !saved.payment_id) {
+  if (saved.outcome === 'not_member') {
+    return { status: 409, body: { error: 'You are not in a house yet' } };
+  }
+  // Settled up meanwhile: the database kept it waiting instead of making the bill.
+  if (saved.outcome === 'settled' && saved.payment_id) {
+    status = 'pending';
+    bill = null;
+    settled = true;
+  } else if (saved.outcome !== 'created' || !saved.payment_id) {
     return { status: 500, body: { error: 'Could not save payment' } };
   }
   const id = saved.payment_id;
@@ -450,11 +461,16 @@ async function notifyHousematesOfBill(
       .filter((id) => id !== p.userId);
     if (others.length === 0) return;
 
-    const { data: prefs } = await supabase
+    const { data: prefs, error: prefsErr } = await supabase
       .from('notification_preferences')
       .select('user_id, notify_bill_added')
       .eq('house_id', p.houseId)
       .in('user_id', others);
+    // Can't tell who turned these pings off: send none rather than ping them anyway.
+    if (prefsErr) {
+      console.warn('[payment-capture] could not read ping settings', prefsErr);
+      return;
+    }
     const optedOut = new Set(
       ((prefs ?? []) as Array<{ user_id: string; notify_bill_added: boolean | null }>)
         .filter((r) => r.notify_bill_added === false)

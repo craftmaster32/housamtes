@@ -75,12 +75,13 @@ interface FakeSupabase {
 }
 
 let idSeq = 0;
-function fakeSupabase(db: Db, failTable?: string): FakeSupabase {
+function fakeSupabase(db: Db, failTable?: string, beforeRpc?: () => void): FakeSupabase {
   return {
     // Stands in for capture_pending_payment (same rules; its lock and SQL were
     // checked on Postgres). Uses p_paid_at as "now" so tests can move time.
     async rpc(_fn: string, a: Row): Promise<{ data: unknown; error: unknown }> {
       if (failTable === 'pending_payments') return { data: null, error: { message: 'boom' } };
+      beforeRpc?.();
       const now = new Date(String(a.p_paid_at)).getTime();
       const mine = (db.pending_payments ??= []).filter((r) => r.user_id === a.p_user_id);
       const dupe = mine.find(
@@ -106,7 +107,31 @@ function fakeSupabase(db: Db, failTable?: string): FakeSupabase {
         return { data: null, error: { message: 'bill needed only for shared' } };
       }
       let billId: string | null = null;
+      let outcome = 'created';
+      let finalStatus = status;
       if (a.p_bill) {
+        // Re-checked under the settle-up lock in the real function.
+        const member = (db.house_members ?? []).some(
+          (m) => m.house_id === a.p_house_id && m.user_id === a.p_user_id
+        );
+        if (!member) {
+          return {
+            data: [{ payment_id: null, outcome: 'not_member', bill_id: null }],
+            error: null,
+          };
+        }
+        const settledThen = (db.settlement_payments ?? []).some(
+          (sp) =>
+            sp.house_id === a.p_house_id &&
+            sp.covers_until != null &&
+            String(sp.covers_until) >= String((a.p_bill as Row).date)
+        );
+        if (settledThen) {
+          outcome = 'settled';
+          finalStatus = 'pending';
+        }
+      }
+      if (a.p_bill && finalStatus === 'added') {
         const b = a.p_bill as Row;
         billId = `bill-${++idSeq}`;
         (db.bills ??= []).push({
@@ -123,7 +148,7 @@ function fakeSupabase(db: Db, failTable?: string): FakeSupabase {
       }
       const row: Row = {
         id: `pp-${++idSeq}`,
-        status,
+        status: finalStatus,
         house_id: a.p_house_id,
         user_id: a.p_user_id,
         amount: a.p_amount,
@@ -134,7 +159,7 @@ function fakeSupabase(db: Db, failTable?: string): FakeSupabase {
         created_at: a.p_paid_at,
       };
       db.pending_payments.push(row);
-      return { data: [{ payment_id: row.id, outcome: 'created', bill_id: billId }], error: null };
+      return { data: [{ payment_id: row.id, outcome, bill_id: billId }], error: null };
     },
     from(table: string): Query {
       const filters: Array<(r: Row) => boolean> = [];
@@ -572,6 +597,64 @@ describe('choosing on the phone', () => {
     expect(res.body.outcome).toBe('pending');
     expect(db.bills).toHaveLength(0);
     expect(db.pending_payments[0].status).toBe('pending');
+  });
+
+  it('keeps it waiting if a settle-up lands while the bill is being worked out', async () => {
+    const db = sharedDb();
+    const res = await capturePayment(
+      fakeSupabase(db, undefined, () => {
+        db.settlement_payments.push({ house_id: 'h1', covers_until: '2026-12-18' });
+      }),
+      KEY,
+      { amount: 15, merchant: 'Pizza', choice: 'shared' },
+      NOW
+    );
+    expect(res.body.outcome).toBe('settled');
+    expect(db.bills).toHaveLength(0);
+    expect(db.pending_payments[0].status).toBe('pending');
+    expect(pushes().map((p) => p.to)).toEqual(['tok-lior']);
+  });
+
+  it('makes no bill if the payer left the house meanwhile', async () => {
+    const db = sharedDb();
+    const res = await capturePayment(
+      fakeSupabase(db, undefined, () => {
+        db.house_members = db.house_members.filter((m) => m.user_id !== 'lior');
+      }),
+      KEY,
+      { amount: 15, merchant: 'Pizza', choice: 'shared' },
+      NOW
+    );
+    expect(res.status).toBe(409);
+    expect(db.bills).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps it waiting when the house details cannot be read', async () => {
+    const db = sharedDb();
+    const res = await capturePayment(
+      fakeSupabase(db, 'houses'),
+      KEY,
+      { amount: 15, merchant: 'Pizza', choice: 'shared' },
+      NOW
+    );
+    expect(res.body.outcome).toBe('pending');
+    expect(db.bills).toHaveLength(0);
+  });
+
+  it('pings no housemate when their ping settings cannot be read', async () => {
+    const db = sharedDb();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const res = await capturePayment(
+      fakeSupabase(db, 'notification_preferences'),
+      KEY,
+      { amount: 15, merchant: 'Pizza', choice: 'shared' },
+      NOW
+    );
+    warn.mockRestore();
+    expect(res.body.outcome).toBe('shared');
+    expect(db.bills).toHaveLength(1);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('"Just me" saves it privately, with no bill and no pings', async () => {

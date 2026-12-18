@@ -138,7 +138,10 @@ GRANT UPDATE (status) ON pending_payments TO authenticated;
 -- p_status is what the person chose on the phone: 'pending' (ask me later),
 -- 'personal' (just me) or 'added' (shared). For 'added', p_bill holds the bill
 -- (worked out by the Edge Function) and the bill is made in the same locked
--- step, so a payment reported twice never becomes two bills.
+-- step, so a payment reported twice never becomes two bills. Before making the
+-- bill it re-checks, under the house's settle-up lock, that the payer still
+-- lives there ('not_member': nothing saved) and that the day isn't settled
+-- ('settled': saved as waiting instead, so the app can warn first).
 CREATE OR REPLACE FUNCTION public.capture_pending_payment(
   p_user_id        uuid,
   p_house_id       uuid,
@@ -160,6 +163,9 @@ AS $$
 DECLARE
   v_id uuid;
   v_bill_id uuid;
+  v_status text := p_status;
+  v_outcome text := 'created';
+  v_bill_date date;
 BEGIN
   IF p_status NOT IN ('pending', 'personal', 'added') THEN
     RAISE EXCEPTION 'Unknown payment status';
@@ -191,6 +197,27 @@ BEGIN
   END IF;
 
   IF p_bill IS NOT NULL THEN
+    -- Same lock as recording a settle-up, so a settle-up can't land between
+    -- this check and the bill.
+    PERFORM pg_advisory_xact_lock(hashtextextended('settle-up:' || p_house_id::text, 0));
+    IF NOT EXISTS (
+      SELECT 1 FROM house_members hm WHERE hm.house_id = p_house_id AND hm.user_id = p_user_id
+    ) THEN
+      RETURN QUERY SELECT NULL::uuid, 'not_member'::text, NULL::uuid;
+      RETURN;
+    END IF;
+    v_bill_date := (p_bill ->> 'date')::date;
+    IF EXISTS (
+      SELECT 1 FROM settlement_payments sp
+      WHERE sp.house_id = p_house_id AND sp.covers_until IS NOT NULL
+        AND sp.covers_until >= v_bill_date
+    ) THEN
+      v_status := 'pending';
+      v_outcome := 'settled';
+    END IF;
+  END IF;
+
+  IF v_status = 'added' THEN
     -- The payer is always the person whose key it is; the amount is the payment's.
     INSERT INTO bills (house_id, title, amount, paid_by, split_between, split_amounts,
                        split_type, category, date)
@@ -201,10 +228,10 @@ BEGIN
   END IF;
 
   INSERT INTO pending_payments (house_id, user_id, amount, merchant, card, source, paid_at, status)
-  VALUES (p_house_id, p_user_id, p_amount, p_merchant, p_card, p_source, p_paid_at, p_status)
+  VALUES (p_house_id, p_user_id, p_amount, p_merchant, p_card, p_source, p_paid_at, v_status)
   RETURNING id INTO v_id;
 
-  RETURN QUERY SELECT v_id, 'created'::text, v_bill_id;
+  RETURN QUERY SELECT v_id, v_outcome, v_bill_id;
 END;
 $$;
 
