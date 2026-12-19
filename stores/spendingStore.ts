@@ -155,6 +155,9 @@ const FREQ_MONTHS: Record<Frequency, number> = { monthly: 1, bimonthly: 2, quart
 
 // Bumped by every load, so only the newest one can show its result.
 let _spendingLoadSeq = 0;
+// Bumped by every insight request and by reset(), so only the newest
+// insight request (for the person still signed in) can write its result.
+let _insightSeq = 0;
 
 /** The categories every house starts with, for guessing before the house's own load. */
 const STANDARD_CATEGORIES = [
@@ -300,6 +303,7 @@ export const useSpendingStore = create<SpendingStore>()(
 
       reset: (): void => {
         ++_spendingLoadSeq; // drop any load still in flight
+        ++_insightSeq; // and any insight request
         set({
           months: [],
           isLoading: false,
@@ -572,6 +576,7 @@ export const useSpendingStore = create<SpendingStore>()(
         )
           return;
 
+        const seq = ++_insightSeq;
         set({ insightLoading: true, insightError: null, insight: null });
         try {
           const { data, error } = await supabase.functions.invoke('spending-analysis', {
@@ -579,6 +584,7 @@ export const useSpendingStore = create<SpendingStore>()(
           });
           if (error) throw error;
           const insight = getPayloadInsight(data);
+          if (seq !== _insightSeq) return;
           set({
             insight,
             insightError: null,
@@ -591,6 +597,7 @@ export const useSpendingStore = create<SpendingStore>()(
           const serverMessage = await readFunctionError(err);
           const localMessage = err instanceof Error ? err.message : null;
           captureError(err, { store: 'spending', action: 'fetchInsight', houseId });
+          if (seq !== _insightSeq) return;
           set({
             insight: null,
             insightLoading: false,

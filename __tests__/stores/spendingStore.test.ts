@@ -188,6 +188,18 @@ describe('spendingStore', () => {
     expect(useSpendingStore.getState().months).toEqual([]);
   });
 
+  it('drops an insight that arrives after sign-out', async () => {
+    useSpendingStore.setState({ months: [month()] });
+    let finish: (v: unknown) => void = () => undefined;
+    mockInvoke.mockReturnValue(new Promise((r) => (finish = r)));
+    const pending = useSpendingStore.getState().fetchInsight('house-1', 'Lior', '$');
+    useSpendingStore.getState().reset();
+    finish({ data: { insight: 'Private analysis' }, error: null });
+    await pending;
+    expect(useSpendingStore.getState().insight).toBeNull();
+    expect(useSpendingStore.getState().insightLoading).toBe(false);
+  });
+
   it('stores an insight when the Edge Function succeeds', async () => {
     const current = month();
     useSpendingStore.setState({ months: [current], insightError: 'Old error' });

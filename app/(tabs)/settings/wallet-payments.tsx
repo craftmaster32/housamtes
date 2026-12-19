@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
-import { View, StyleSheet, ScrollView, Pressable, Share, Platform } from 'react-native';
+import { View, StyleSheet, ScrollView, Pressable, Share } from 'react-native';
 import { Text } from 'react-native-paper';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LoadingSpinner } from '@components/shared/LoadingSpinner';
@@ -21,7 +21,7 @@ import { mf, ms } from '@utils/responsive';
 const FUNCTION_URL = `${SUPABASE_URL}/functions/v1/payment-capture`;
 // The quick page lives in this same web app; on the phone app there's no web address.
 const QUICK_PAGE_URL =
-  Platform.OS === 'web' && typeof window !== 'undefined'
+  process.env.EXPO_OS === 'web' && typeof window !== 'undefined'
     ? `${window.location.origin}/bills/pay/`
     : null;
 

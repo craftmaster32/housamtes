@@ -125,7 +125,7 @@ export const usePendingPaymentsStore = create<PendingPaymentsStore>()(
           captureError(error, { store: 'pendingPayments', context: status });
           if (scope !== _scope) throw new Error(failMessage);
           const current = get().payments;
-          if (removed && !current.some((p) => p.id === id)) {
+          if (removed && !_handled.has(id) && !current.some((p) => p.id === id)) {
             set({ payments: [...current, removed].sort(byNewest) });
           }
           set({ error: failMessage });

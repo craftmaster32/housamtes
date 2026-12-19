@@ -74,6 +74,9 @@ export default function QuickPayScreen(): React.JSX.Element {
           loadHousemates(houseId),
           loadCategories(houseId),
         ]);
+        // The housemates store resolves even when its query fails. Without the
+        // housemates, Shared would charge the payer alone, so treat it as a failed load.
+        if (useHousematesStore.getState().error) throw new Error('Could not load housemates');
         if (!cancelled) setState(found);
       } catch (err) {
         captureError(err, { context: 'quick-pay-load' });
@@ -137,10 +140,15 @@ export default function QuickPayScreen(): React.JSX.Element {
           : 'help-circle-outline';
     return (
       <SafeAreaView style={styles.screen}>
-        <View style={styles.center}>
+        <ScrollView
+          contentContainerStyle={styles.center}
+          contentInsetAdjustmentBehavior="automatic"
+        >
           <Ionicons name={icon} size={ms(48)} color={C.textSecondary} />
           <Text style={[styles.title, headingFont]}>{t(`quick_pay.${key}_title`)}</Text>
-          <Text style={styles.sub}>{t(`quick_pay.${key}_body`)}</Text>
+          <Text style={styles.sub} selectable>
+            {t(`quick_pay.${key}_body`)}
+          </Text>
           {state.kind === 'error' ? (
             <QuickPayButton
               label={t('common.retry')}
@@ -155,7 +163,7 @@ export default function QuickPayScreen(): React.JSX.Element {
             tone="quiet"
             onPress={goToBills}
           />
-        </View>
+        </ScrollView>
       </SafeAreaView>
     );
   }
@@ -171,12 +179,15 @@ export default function QuickPayScreen(): React.JSX.Element {
           : 'quick_pay.done_ignore';
     return (
       <SafeAreaView style={styles.screen}>
-        <View style={styles.center}>
+        <ScrollView
+          contentContainerStyle={styles.center}
+          contentInsetAdjustmentBehavior="automatic"
+        >
           <View style={styles.doneIcon}>
             <Ionicons name="checkmark" size={ms(36)} color={C.white} />
           </View>
           <Text style={[styles.title, headingFont]}>{t(doneKey)}</Text>
-          <Text style={styles.sub}>
+          <Text style={styles.sub} selectable>
             {money} · {state.payment.merchant}
           </Text>
           <Text style={styles.hint}>{t('quick_pay.close_hint')}</Text>
@@ -186,7 +197,7 @@ export default function QuickPayScreen(): React.JSX.Element {
             tone="quiet"
             onPress={goToBills}
           />
-        </View>
+        </ScrollView>
       </SafeAreaView>
     );
   }
@@ -199,8 +210,10 @@ export default function QuickPayScreen(): React.JSX.Element {
             <Ionicons name="card-outline" size={ms(26)} color={C.primary} />
           </View>
           <Text style={styles.kicker}>{t('quick_pay.you_paid')}</Text>
-          <Text style={[styles.amount, headingFont]}>{money}</Text>
-          <Text style={styles.merchant} numberOfLines={2}>
+          <Text style={[styles.amount, headingFont]} selectable>
+            {money}
+          </Text>
+          <Text style={styles.merchant} numberOfLines={2} selectable>
             {state.payment.merchant}
           </Text>
         </View>
@@ -235,7 +248,7 @@ export default function QuickPayScreen(): React.JSX.Element {
           onPress={(): void => void choose('ignore')}
         />
         {error ? (
-          <Text style={styles.error} accessibilityRole="alert">
+          <Text style={styles.error} accessibilityRole="alert" selectable>
             {error}
           </Text>
         ) : null}
@@ -249,7 +262,7 @@ function makeStyles(C: ColorTokens) {
     screen: { flex: 1, backgroundColor: C.background },
     scroll: { padding: sizes.lg, gap: sizes.md, maxWidth: 520, width: '100%', alignSelf: 'center' },
     center: {
-      flex: 1,
+      flexGrow: 1,
       alignItems: 'center',
       justifyContent: 'center',
       padding: sizes.lg,
