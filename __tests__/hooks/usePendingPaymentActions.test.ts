@@ -32,14 +32,17 @@ jest.mock('@hooks/useSettledPeriodGuard', () => ({
 jest.mock('@stores/authStore', () => ({
   useAuthStore: { getState: (): unknown => ({ houseId: 'h1', profile: { id: 'lior' } }) },
 }));
+let mockRosterEmpty = false;
 jest.mock('@stores/housematesStore', () => ({
   useHousematesStore: {
     getState: (): unknown => ({
-      housemates: [
-        { id: 'lior', joinedAt: '2026-01-01T00:00:00Z' },
-        { id: 'dana', joinedAt: '2026-01-01T00:00:00Z' },
-        { id: 'noa', joinedAt: '2026-12-25T00:00:00Z' }, // joins after the payment
-      ],
+      housemates: mockRosterEmpty
+        ? []
+        : [
+            { id: 'lior', joinedAt: '2026-01-01T00:00:00Z' },
+            { id: 'dana', joinedAt: '2026-01-01T00:00:00Z' },
+            { id: 'noa', joinedAt: '2026-12-25T00:00:00Z' }, // joins after the payment
+          ],
       formerMembers: [
         { id: 'tom', leftAt: '2026-12-20T00:00:00Z' }, // moved out after the payment
         { id: 'old', leftAt: '2026-06-01T00:00:00Z' }, // long gone
@@ -75,6 +78,7 @@ const payment: PendingPayment = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockRosterEmpty = false;
 });
 
 describe('usePendingPaymentActions', () => {
@@ -151,5 +155,14 @@ describe('usePendingPaymentActions', () => {
       await result.current.dismiss(payment);
     });
     expect(mockDismiss).toHaveBeenCalledWith('p1');
+  });
+
+  it('refuses Shared when the housemates did not load, instead of charging you alone', async () => {
+    mockRosterEmpty = true;
+    const { result } = renderHook(() => usePendingPaymentActions());
+    await expect(result.current.addAsBill(payment)).rejects.toThrow(
+      'Could not load your housemates'
+    );
+    expect(mockConvert).not.toHaveBeenCalled();
   });
 });

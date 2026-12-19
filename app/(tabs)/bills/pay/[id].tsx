@@ -76,7 +76,11 @@ export default function QuickPayScreen(): React.JSX.Element {
         ]);
         // The housemates store resolves even when its query fails. Without the
         // housemates, Shared would charge the payer alone, so treat it as a failed load.
-        if (useHousematesStore.getState().error) throw new Error('Could not load housemates');
+        const myId = useAuthStore.getState().profile?.id;
+        const { housemates, error: rosterError } = useHousematesStore.getState();
+        if (rosterError || !myId || !housemates.some((h) => h.id === myId)) {
+          throw new Error('Could not load housemates');
+        }
         if (!cancelled) setState(found);
       } catch (err) {
         captureError(err, { context: 'quick-pay-load' });
@@ -145,7 +149,9 @@ export default function QuickPayScreen(): React.JSX.Element {
           contentInsetAdjustmentBehavior="automatic"
         >
           <Ionicons name={icon} size={ms(48)} color={C.textSecondary} />
-          <Text style={[styles.title, headingFont]}>{t(`quick_pay.${key}_title`)}</Text>
+          <Text style={[styles.title, headingFont]} selectable>
+            {t(`quick_pay.${key}_title`)}
+          </Text>
           <Text style={styles.sub} selectable>
             {t(`quick_pay.${key}_body`)}
           </Text>
@@ -186,7 +192,9 @@ export default function QuickPayScreen(): React.JSX.Element {
           <View style={styles.doneIcon}>
             <Ionicons name="checkmark" size={ms(36)} color={C.white} />
           </View>
-          <Text style={[styles.title, headingFont]}>{t(doneKey)}</Text>
+          <Text style={[styles.title, headingFont]} selectable>
+            {t(doneKey)}
+          </Text>
           <Text style={styles.sub} selectable>
             {money} · {state.payment.merchant}
           </Text>

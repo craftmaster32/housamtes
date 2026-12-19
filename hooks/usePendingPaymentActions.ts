@@ -47,12 +47,17 @@ export function usePendingPaymentActions(): PendingPaymentActions {
       if (!houseId || !myId) throw new Error('Could not add the bill. Please try again.');
 
       const { housemates, formerMembers } = useHousematesStore.getState();
+      // The house list always includes you. If it doesn't, it didn't load, and
+      // splitting now would charge you alone: refuse rather than guess.
+      if (!housemates.some((h) => h.id === myId)) {
+        throw new Error('Could not load your housemates. Please try again.');
+      }
       const allIds = housemates.map((h) => h.id);
       const date = paymentDay(payment.paidAt);
       const splitBetween = defaultSplitOn(
         toMemberSpans(housemates, formerMembers),
         // Everyone who lived here that day counts, including people who moved out since.
-        allIds.length > 0 ? [...allIds, ...formerMembers.map((f) => f.id)] : [myId],
+        [...allIds, ...formerMembers.map((f) => f.id)],
         date
       );
       const categoryNames = useExpenseCategoriesStore.getState().categories.map((c) => c.name);
