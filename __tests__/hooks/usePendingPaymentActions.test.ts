@@ -33,9 +33,11 @@ jest.mock('@stores/authStore', () => ({
   useAuthStore: { getState: (): unknown => ({ houseId: 'h1', profile: { id: 'lior' } }) },
 }));
 let mockRosterEmpty = false;
+let mockFormerLoaded = true;
 jest.mock('@stores/housematesStore', () => ({
   useHousematesStore: {
     getState: (): unknown => ({
+      formerMembersLoaded: mockFormerLoaded,
       housemates: mockRosterEmpty
         ? []
         : [
@@ -79,6 +81,7 @@ const payment: PendingPayment = {
 beforeEach(() => {
   jest.clearAllMocks();
   mockRosterEmpty = false;
+  mockFormerLoaded = true;
 });
 
 describe('usePendingPaymentActions', () => {
@@ -159,6 +162,15 @@ describe('usePendingPaymentActions', () => {
 
   it('refuses Shared when the housemates did not load, instead of charging you alone', async () => {
     mockRosterEmpty = true;
+    const { result } = renderHook(() => usePendingPaymentActions());
+    await expect(result.current.addAsBill(payment)).rejects.toThrow(
+      'Could not load your housemates'
+    );
+    expect(mockConvert).not.toHaveBeenCalled();
+  });
+
+  it('refuses Shared when the moved-out list did not load, so nobody is left out', async () => {
+    mockFormerLoaded = false;
     const { result } = renderHook(() => usePendingPaymentActions());
     await expect(result.current.addAsBill(payment)).rejects.toThrow(
       'Could not load your housemates'
