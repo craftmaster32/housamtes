@@ -2387,6 +2387,8 @@
     "already_body": "Este pago ya se añadió, se guardó o se ignoró.",
     "missing_title": "Pago no encontrado",
     "missing_body": "Puede pertenecer a otra cuenta o casa.",
+    "load_error_title": "No se pudo cargar este pago",
+    "load_error_body": "Revisa tu conexión e inténtalo de nuevo. El pago sigue esperando en Gastos.",
     "error": "No funcionó. Inténtalo de nuevo."
   }
 }

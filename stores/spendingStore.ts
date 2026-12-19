@@ -135,6 +135,8 @@ interface SpendingStore {
   insightCurrency: string | null;
   insightUser: string | null;
   load: (houseId: string, userName: string) => Promise<void>;
+  /** Forget everything (sign-out, house switch): totals include private "Just me" spending. */
+  reset: () => void;
   fetchInsight: (houseId: string, userName: string, currency: string) => Promise<void>;
 }
 
@@ -295,6 +297,21 @@ export const useSpendingStore = create<SpendingStore>()(
       insightMonth: null,
       insightCurrency: null,
       insightUser: null,
+
+      reset: (): void => {
+        ++_spendingLoadSeq; // drop any load still in flight
+        set({
+          months: [],
+          isLoading: false,
+          error: null,
+          insight: null,
+          insightError: null,
+          insightLoading: false,
+          insightMonth: null,
+          insightCurrency: null,
+          insightUser: null,
+        });
+      },
 
       load: async (houseId: string, userName: string): Promise<void> => {
         if (houseId !== useAuthStore.getState().houseId) {

@@ -2387,6 +2387,8 @@
     "already_body": "This payment was already added, saved or ignored.",
     "missing_title": "Payment not found",
     "missing_body": "It may belong to another account or house.",
+    "load_error_title": "Couldn't load this payment",
+    "load_error_body": "Check your connection and try again. The payment is still waiting in Bills.",
     "error": "That didn't work. Please try again."
   }
 }

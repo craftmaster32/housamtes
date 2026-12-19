@@ -6,7 +6,11 @@ import { notifyHousemates } from '@lib/notifyHousemates';
 import { useAuthStore } from '@stores/authStore';
 import { useHousematesStore } from '@stores/housematesStore';
 import { useExpenseCategoriesStore } from '@stores/expenseCategoriesStore';
-import { usePendingPaymentsStore, type PendingPayment } from '@stores/pendingPaymentsStore';
+import {
+  usePendingPaymentsStore,
+  type DecideResult,
+  type PendingPayment,
+} from '@stores/pendingPaymentsStore';
 import { useSettledPeriodGuard } from '@hooks/useSettledPeriodGuard';
 import { defaultSplitOn, toMemberSpans } from '@utils/membership';
 import { defaultExpenseCategory, guessExpenseCategory } from '@utils/expenseCategory';
@@ -21,7 +25,7 @@ export interface PendingPaymentActions {
    * from the shop name. It can be edited afterwards like any bill.
    */
   addAsBill: (payment: PendingPayment) => Promise<AddPaymentResult>;
-  dismiss: (payment: PendingPayment) => Promise<void>;
+  dismiss: (payment: PendingPayment) => Promise<DecideResult>;
 }
 
 /** The calendar day of a payment, in the phone's local time (bills are dated that way). */
@@ -103,7 +107,7 @@ export function usePendingPaymentActions(): PendingPaymentActions {
   );
 
   const dismiss = useCallback(
-    (payment: PendingPayment): Promise<void> => dismissPayment(payment.id),
+    (payment: PendingPayment): Promise<DecideResult> => dismissPayment(payment.id),
     [dismissPayment]
   );
 

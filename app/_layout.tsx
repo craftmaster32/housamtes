@@ -43,6 +43,7 @@ import { useLanguageStore } from '@stores/languageStore';
 import { useBadgeStore } from '@stores/badgeStore';
 import { goBack } from '@stores/navigationStore';
 import { registerWebPush, listenForNotificationOpens } from '@lib/webPush';
+import { useSpendingStore } from '@stores/spendingStore';
 import { usePendingPaymentsStore } from '@stores/pendingPaymentsStore';
 import { loadInWaves } from '@lib/loadInWaves';
 
@@ -439,6 +440,7 @@ export default function RootLayout(): React.JSX.Element | null {
       cancelWaves();
       // Private to the signed-in person: never carry them over to someone else.
       usePendingPaymentsStore.getState().reset();
+      useSpendingStore.getState().reset();
       useHousematesStore.getState().unsubscribe();
       useBillsStore.getState().unsubscribe();
       useRecurringBillsStore.getState().unsubscribe();

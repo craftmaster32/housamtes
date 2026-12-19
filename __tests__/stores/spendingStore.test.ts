@@ -523,3 +523,20 @@ describe('spendingStore', () => {
     expect(mockInvoke).not.toHaveBeenCalled();
   });
 });
+
+describe('spendingStore reset', () => {
+  it('forgets the last person’s totals so the next sign-in starts clean', () => {
+    useSpendingStore.setState({
+      months: [{ month: '2026-12' } as never],
+      isLoading: true,
+      error: 'x',
+      insight: 'private',
+    });
+    useSpendingStore.getState().reset();
+    const s = useSpendingStore.getState();
+    expect(s.months).toEqual([]);
+    expect(s.isLoading).toBe(false);
+    expect(s.error).toBeNull();
+    expect(s.insight).toBeNull();
+  });
+});

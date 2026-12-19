@@ -81,6 +81,43 @@ describe('pendingPaymentsStore', () => {
     expect(usePendingPaymentsStore.getState().payments.map((p) => p.id)).toEqual(['p2']);
   });
 
+  it('says "already" when the payment was decided somewhere else meanwhile', async () => {
+    usePendingPaymentsStore.setState({
+      payments: [
+        { id: 'p1', amount: 5, merchant: 'A', card: null, source: 'apple_pay', paidAt: '' },
+      ],
+    });
+    mockFrom.mockReturnValue(dbResult({ data: [], error: null }));
+    await expect(usePendingPaymentsStore.getState().keepPersonal('p1')).resolves.toBe('already');
+    expect(usePendingPaymentsStore.getState().payments).toEqual([]);
+    mockFrom.mockReturnValue(dbResult({ data: [{ id: 'p2' }], error: null }));
+    await expect(usePendingPaymentsStore.getState().dismiss('p2')).resolves.toBe('done');
+  });
+
+  it('reads one payment for the quick page: waiting, already decided or not found', async () => {
+    mockFrom.mockReturnValue(
+      dbResult({ data: { ...row('p1', '12', 'Wolt'), status: 'pending' }, error: null })
+    );
+    await expect(
+      usePendingPaymentsStore.getState().fetchOne('house-1', 'p1')
+    ).resolves.toMatchObject({
+      kind: 'ready',
+      payment: { id: 'p1', amount: 12, merchant: 'Wolt' },
+    });
+    mockFrom.mockReturnValue(
+      dbResult({ data: { ...row('p1', '12', 'Wolt'), status: 'personal' }, error: null })
+    );
+    await expect(usePendingPaymentsStore.getState().fetchOne('house-1', 'p1')).resolves.toEqual({
+      kind: 'already',
+    });
+    mockFrom.mockReturnValue(dbResult({ data: null, error: null }));
+    await expect(usePendingPaymentsStore.getState().fetchOne('house-1', 'p1')).resolves.toEqual({
+      kind: 'missing',
+    });
+    mockFrom.mockReturnValue(dbResult({ data: null, error: { message: 'offline' } }));
+    await expect(usePendingPaymentsStore.getState().fetchOne('house-1', 'p1')).rejects.toBeTruthy();
+  });
+
   it('"Just me" takes it off the list and saves it as personal', async () => {
     usePendingPaymentsStore.setState({
       payments: [

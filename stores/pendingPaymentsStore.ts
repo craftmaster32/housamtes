@@ -49,10 +49,15 @@ interface PendingPaymentsStore {
   load: (houseId: string) => Promise<void>;
   /** Forget everything (sign-out, house switch) so nobody sees another person's payments. */
   reset: () => void;
-  /** Hide a payment for good (it isn't an expense to track). */
-  dismiss: (id: string) => Promise<void>;
+  /** One payment by id, for the quick page. Throws when it cannot be read. */
+  fetchOne: (houseId: string, id: string) => Promise<FetchOneResult>;
+  /**
+   * Hide a payment for good (it isn't an expense to track). 'already' when it
+   * was no longer waiting (decided on another screen or phone).
+   */
+  dismiss: (id: string) => Promise<DecideResult>;
   /** "Just me": keep it private; it counts only in your own spending. */
-  keepPersonal: (id: string) => Promise<void>;
+  keepPersonal: (id: string) => Promise<DecideResult>;
   /**
    * Turn a payment into a bill in one all-or-nothing database step. Resolves
    * 'added' (with the new bill id) or 'already' when it was handled elsewhere
@@ -75,6 +80,12 @@ export interface NewBillFields {
 }
 
 export type ConvertResult = { outcome: 'added'; billId: string } | { outcome: 'already' };
+/** What hiding or keeping a payment did: 'already' means it was no longer waiting. */
+export type DecideResult = 'done' | 'already';
+export type FetchOneResult =
+  | { kind: 'ready'; payment: PendingPayment }
+  | { kind: 'already' }
+  | { kind: 'missing' };
 
 let _loadSeq = 0;
 // Bumped whenever the list starts belonging to someone/somewhere else (reset,
@@ -100,15 +111,16 @@ export const usePendingPaymentsStore = create<PendingPaymentsStore>()(
         id: string,
         status: 'dismissed' | 'personal',
         failMessage: string
-      ): Promise<void> => {
+      ): Promise<DecideResult> => {
         const scope = _scope;
         const removed = get().payments.find((p) => p.id === id);
         set({ payments: get().payments.filter((p) => p.id !== id) });
-        const { error } = await supabase
+        const { data, error } = await supabase
           .from('pending_payments')
           .update({ status })
           .eq('id', id)
-          .eq('status', 'pending');
+          .eq('status', 'pending')
+          .select('id');
         if (error) {
           captureError(error, { store: 'pendingPayments', context: status });
           if (scope !== _scope) throw new Error(failMessage);
@@ -124,6 +136,8 @@ export const usePendingPaymentsStore = create<PendingPaymentsStore>()(
           // A load that finished meanwhile may have put it back: take it off again.
           set({ payments: get().payments.filter((p) => p.id !== id) });
         }
+        // No row changed: it was already added, saved or ignored somewhere else.
+        return Array.isArray(data) && data.length === 0 ? 'already' : 'done';
       };
 
       return {
@@ -171,9 +185,22 @@ export const usePendingPaymentsStore = create<PendingPaymentsStore>()(
             set({ isLoading: false, error: 'Could not load your recent payments.' });
           }
         },
-        dismiss: (id: string): Promise<void> =>
+        fetchOne: async (houseId: string, id: string): Promise<FetchOneResult> => {
+          const { data, error } = await supabase
+            .from('pending_payments')
+            .select('id, amount, merchant, card, source, paid_at, status')
+            .eq('id', id)
+            .eq('house_id', houseId)
+            .maybeSingle();
+          if (error) throw error;
+          const row = data as (PendingPaymentRow & { status: string }) | null;
+          if (!row) return { kind: 'missing' };
+          if (row.status !== 'pending') return { kind: 'already' };
+          return { kind: 'ready', payment: rowToPayment(row) };
+        },
+        dismiss: (id: string): Promise<DecideResult> =>
           decide(id, 'dismissed', 'Could not hide that payment. Please try again.'),
-        keepPersonal: (id: string): Promise<void> =>
+        keepPersonal: (id: string): Promise<DecideResult> =>
           decide(id, 'personal', 'Could not save that payment. Please try again.'),
         addAsBill: async (id: string, bill: NewBillFields): Promise<ConvertResult> => {
           const scope = _scope;

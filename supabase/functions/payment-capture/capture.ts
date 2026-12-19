@@ -355,9 +355,8 @@ export async function capturePayment(
   }
   if (status === 'personal') return reply('personal', { id });
 
-  // The quick page is opening next: asking again by ping would be twice.
-  if (choice === 'page' && !settled) return reply('pending', { id });
-
+  // "page" (the quick page is opening next) still pings: if the page can't
+  // show it (signed out, offline), the ping is what keeps it from being missed.
   // Ping only the person who paid. A failed ping doesn't lose the payment —
   // it still waits on the Bills screen.
   try {

@@ -692,7 +692,7 @@ describe('choosing on the phone', () => {
     expect(bad.status).toBe(401);
   });
 
-  it('"page" saves it waiting, with no ping, and gives back its id for the quick page', async () => {
+  it('"page" saves it waiting, gives back its id for the quick page, and still pings', async () => {
     const db = sharedDb();
     const res = await capturePayment(
       fakeSupabase(db),
@@ -704,7 +704,7 @@ describe('choosing on the phone', () => {
     expect(typeof res.body.id).toBe('string');
     expect(db.pending_payments[0]).toMatchObject({ status: 'pending', id: res.body.id });
     expect(db.bills).toHaveLength(0);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(pushes().map((p) => p.to)).toEqual(['tok-lior']);
     expect(parseChoice('Page')).toBe('page');
   });
 
