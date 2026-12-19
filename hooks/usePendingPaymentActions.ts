@@ -46,12 +46,17 @@ export function usePendingPaymentActions(): PendingPaymentActions {
       const myId = profile?.id;
       if (!houseId || !myId) throw new Error('Could not add the bill. Please try again.');
 
-      const { housemates, formerMembers, formerMembersLoaded } = useHousematesStore.getState();
+      const { housemates, formerMembers, formerMembersLoaded, loadedHouseId } =
+        useHousematesStore.getState();
       // The house list always includes you. If it doesn't, it didn't load, and
       // splitting now would charge you alone. If the moved-out list didn't
       // load, someone who lived here that day could be left out. Refuse rather
-      // than guess in both cases.
-      if (!formerMembersLoaded || !housemates.some((h) => h.id === myId)) {
+      // than guess, and never split on another house's list.
+      if (
+        loadedHouseId !== houseId ||
+        !formerMembersLoaded ||
+        !housemates.some((h) => h.id === myId)
+      ) {
         throw new Error('Could not load your housemates. Please try again.');
       }
       const allIds = housemates.map((h) => h.id);
