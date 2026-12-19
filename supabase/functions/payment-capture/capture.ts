@@ -11,6 +11,8 @@
 // - "ignore": nothing is saved.
 // - no choice: saved as a private "pending" row and only that person is pinged,
 //   so they can decide on the Bills screen.
+// - "page": saved as "pending" with no ping; the Shortcut then opens the
+//   Housemates quick page (/bills/pay/<id>) where they decide.
 
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { fetchPushDevices, sendPush, type PushMessage } from '../_shared/push.ts';
@@ -352,6 +354,9 @@ export async function capturePayment(
     return reply('shared', { id, billId: saved.bill_id ?? null }, bill.split_between.length);
   }
   if (status === 'personal') return reply('personal', { id });
+
+  // The quick page is opening next: asking again by ping would be twice.
+  if (choice === 'page' && !settled) return reply('pending', { id });
 
   // Ping only the person who paid. A failed ping doesn't lose the payment —
   // it still waits on the Bills screen.

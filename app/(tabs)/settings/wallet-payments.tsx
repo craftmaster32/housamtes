@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
-import { View, StyleSheet, ScrollView, Pressable, Share } from 'react-native';
+import { View, StyleSheet, ScrollView, Pressable, Share, Platform } from 'react-native';
 import { Text } from 'react-native-paper';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LoadingSpinner } from '@components/shared/LoadingSpinner';
@@ -19,6 +19,11 @@ import { isRTL } from '@lib/i18n';
 
 import { mf, ms } from '@utils/responsive';
 const FUNCTION_URL = `${SUPABASE_URL}/functions/v1/payment-capture`;
+// The quick page lives in this same web app; on the phone app there's no web address.
+const QUICK_PAGE_URL =
+  Platform.OS === 'web' && typeof window !== 'undefined'
+    ? `${window.location.origin}/bills/pay/`
+    : null;
 
 /**
  * Set up "tap to pay → Housemates asks to add it as a bill". Shows the user's
@@ -81,6 +86,9 @@ export default function WalletPaymentsScreen(): React.JSX.Element {
 
   const handleShareUrl = useCallback(async (): Promise<void> => {
     await shareText(FUNCTION_URL);
+  }, [shareText]);
+  const handleShareQuickPage = useCallback(async (): Promise<void> => {
+    if (QUICK_PAGE_URL) await shareText(QUICK_PAGE_URL);
   }, [shareText]);
 
   const handleRegenerate = useCallback((): void => {
@@ -227,6 +235,46 @@ export default function WalletPaymentsScreen(): React.JSX.Element {
             </View>
           ))}
         </View>
+
+        {QUICK_PAGE_URL ? (
+          <>
+            <Text style={styles.sectionLabel}>{t('wallet_payments.quick_title')}</Text>
+            <Text style={styles.hint}>{t('wallet_payments.quick_hint')}</Text>
+            <View style={styles.card}>
+              <Text style={styles.tokenText} selectable>
+                {QUICK_PAGE_URL}
+              </Text>
+              <Pressable
+                style={styles.copyBtn}
+                onPress={handleShareQuickPage}
+                accessible
+                accessibilityRole="button"
+                accessibilityLabel={t('wallet_payments.share_quick')}
+              >
+                <Ionicons name="share-outline" size={16} color={C.primary} />
+                <Text style={styles.copyBtnText}>{t('wallet_payments.share_copy')}</Text>
+              </Pressable>
+            </View>
+            <View style={styles.card}>
+              {(
+                [
+                  t('wallet_payments.quick_1'),
+                  t('wallet_payments.quick_2'),
+                  t('wallet_payments.quick_3'),
+                  t('wallet_payments.quick_4'),
+                  t('wallet_payments.quick_5'),
+                ] as string[]
+              ).map((step, i) => (
+                <View key={i} style={[styles.stepRow, i > 0 && styles.stepBorder]}>
+                  <View style={styles.stepNum}>
+                    <Text style={styles.stepNumText}>{i + 1}</Text>
+                  </View>
+                  <Text style={styles.stepText}>{step}</Text>
+                </View>
+              ))}
+            </View>
+          </>
+        ) : null}
 
         <Text style={styles.sectionLabel}>{t('wallet_payments.android_title')}</Text>
         <View style={styles.card}>

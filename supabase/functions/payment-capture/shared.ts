@@ -150,7 +150,9 @@ export function guessCategory(merchant: string, available: string[]): string {
 }
 
 // ── What the person picked on the phone ──────────────────────────────────────
-export type PaymentChoice = 'shared' | 'personal' | 'ignore';
+// 'page': the Shortcut opens the Housemates quick page next, so the payment
+// just waits there for the choice — no ping (it would be a second ask).
+export type PaymentChoice = 'shared' | 'personal' | 'ignore' | 'page';
 
 // The words people type into the Shortcut's list, in English, Hebrew and Spanish.
 const CHOICE_WORDS: Record<PaymentChoice, string[]> = {
@@ -180,6 +182,7 @@ const CHOICE_WORDS: Record<PaymentChoice, string[]> = {
     'para mí',
   ],
   ignore: ['ignore', 'skip', 'none', 'no', 'התעלם', 'דלג', 'לא', 'ignorar', 'omitir', 'nada'],
+  page: ['page', 'quick page', 'open'],
 };
 
 /** The choice in a request, or null when there is none (then: wait + ping, as before). */
