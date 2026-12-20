@@ -31,6 +31,10 @@ export interface FormerMember {
 interface HousematesStore {
   housemates: Housemate[];
   formerMembers: FormerMember[];
+  /** False when the moved-out list failed to load (so splits by date can't be trusted). */
+  formerMembersLoaded: boolean;
+  /** The house the current lists were loaded for (null until a load succeeds). */
+  loadedHouseId: string | null;
   houseName: string;
   inviteCode: string;
   timezone: string;
@@ -61,6 +65,8 @@ export const useHousematesStore = create<HousematesStore>()(
     (set, get) => ({
       housemates: [],
       formerMembers: [],
+      formerMembersLoaded: false,
+      loadedHouseId: null,
       houseName: '',
       inviteCode: '',
       timezone: 'UTC',
@@ -201,6 +207,8 @@ export const useHousematesStore = create<HousematesStore>()(
           set({
             housemates,
             formerMembers,
+            formerMembersLoaded: !formerRes.error,
+            loadedHouseId: houseId,
             houseName: houseRes.data?.name ?? '',
             inviteCode: houseRes.data?.invite_code ?? '',
             timezone: houseRes.data?.timezone ?? 'UTC',
@@ -215,6 +223,7 @@ export const useHousematesStore = create<HousematesStore>()(
           set({
             isSetup: false,
             isLoading: false,
+            loadedHouseId: null,
             error: 'Could not load your housemates. Please try again.',
           });
         }

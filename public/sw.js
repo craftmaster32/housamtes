@@ -21,13 +21,22 @@ self.addEventListener('notificationclick', (event) => {
   const screen = event.notification.data?.screen;
   const url = screen ? `/${screen}` : '/';
   event.waitUntil(
-    clients
-      .matchAll({ type: 'window', includeUncontrolled: true })
-      .then((windowClients) => {
-        for (const client of windowClients) {
-          if ('focus' in client) return client.focus();
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      for (const client of windowClients) {
+        if ('focus' in client) {
+          // Notifications that ask to open a screen (e.g. "You just paid —
+          // add it?") tell the open app where to go. Others just focus it.
+          if (event.notification.data?.open) {
+            client.postMessage({
+              type: 'housemates:open',
+              screen,
+              open: event.notification.data.open,
+            });
+          }
+          return client.focus();
         }
-        return clients.openWindow(url);
-      })
+      }
+      return clients.openWindow(url);
+    })
   );
 });

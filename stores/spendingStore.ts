@@ -3,7 +3,10 @@ import { devtools } from 'zustand/middleware';
 import { supabase } from '@lib/supabase';
 import { captureError } from '@lib/errorTracking';
 import { useAuthStore } from '@stores/authStore';
+import { format } from 'date-fns';
+import { useExpenseCategoriesStore } from '@stores/expenseCategoriesStore';
 import { membersOn, toMemberSpans } from '@utils/membership';
+import { defaultExpenseCategory, guessExpenseCategory } from '@utils/expenseCategory';
 import type { IoniconName } from '@/types/icons';
 
 // ── Category metadata ──────────────────────────────────────────────────────────
@@ -132,6 +135,8 @@ interface SpendingStore {
   insightCurrency: string | null;
   insightUser: string | null;
   load: (houseId: string, userName: string) => Promise<void>;
+  /** Forget everything (sign-out, house switch): totals include private "Just me" spending. */
+  reset: () => void;
   fetchInsight: (houseId: string, userName: string, currency: string) => Promise<void>;
 }
 
@@ -147,6 +152,26 @@ interface JsonBodyContext {
 // ── Helpers ────────────────────────────────────────────────────────────────────
 type Frequency = 'monthly' | 'bimonthly' | 'quarterly';
 const FREQ_MONTHS: Record<Frequency, number> = { monthly: 1, bimonthly: 2, quarterly: 3 };
+
+// Bumped by every load, so only the newest one can show its result.
+let _spendingLoadSeq = 0;
+// Bumped by every insight request and by reset(), so only the newest
+// insight request (for the person still signed in) can write its result.
+let _insightSeq = 0;
+
+/** The categories every house starts with, for guessing before the house's own load. */
+const STANDARD_CATEGORIES = [
+  'Rent',
+  'Electricity',
+  'Water',
+  'Internet',
+  'Groceries',
+  'Outside Food',
+  'Transport',
+  'Health',
+  'Entertainment',
+  'Other',
+];
 
 function toMonthKey(dateStr: string): string {
   return dateStr.slice(0, 7);
@@ -276,12 +301,35 @@ export const useSpendingStore = create<SpendingStore>()(
       insightCurrency: null,
       insightUser: null,
 
+      reset: (): void => {
+        ++_spendingLoadSeq; // drop any load still in flight
+        ++_insightSeq; // and any insight request
+        set({
+          months: [],
+          isLoading: false,
+          error: null,
+          insight: null,
+          insightError: null,
+          insightLoading: false,
+          insightMonth: null,
+          insightCurrency: null,
+          insightUser: null,
+        });
+      },
+
       load: async (houseId: string, userName: string): Promise<void> => {
         if (houseId !== useAuthStore.getState().houseId) {
           console.warn('[spending] house ID mismatch — aborting load');
           return;
         }
         const currentUserId = useAuthStore.getState().profile?.id ?? userName;
+        const seq = ++_spendingLoadSeq;
+        // A result is only shown if nobody signed out, switched house or started
+        // a newer load meanwhile ("Just me" totals are private to one person).
+        const stillCurrent = (): boolean =>
+          seq === _spendingLoadSeq &&
+          useAuthStore.getState().houseId === houseId &&
+          (useAuthStore.getState().profile?.id ?? userName) === currentUserId;
         set({ isLoading: true, error: null });
         try {
           const sixMonthsAgo = ((): string => {
@@ -290,7 +338,8 @@ export const useSpendingStore = create<SpendingStore>()(
             return d.toISOString().split('T')[0];
           })();
 
-          const [billsRes, paymentsRes, membersRes, formerRes] = await Promise.all([
+          const myId = useAuthStore.getState().profile?.id ?? null;
+          const [billsRes, paymentsRes, membersRes, formerRes, personalRes] = await Promise.all([
             supabase
               .from('bills')
               .select('id, title, amount, paid_by, split_between, date, category')
@@ -305,7 +354,18 @@ export const useSpendingStore = create<SpendingStore>()(
               .gte('paid_at', sixMonthsAgo),
             supabase.from('house_members').select('user_id, joined_at').eq('house_id', houseId),
             supabase.from('former_members').select('user_id, left_at').eq('house_id', houseId),
+            // Phone payments marked "Just me": private, so only in your own totals.
+            myId
+              ? supabase
+                  .from('pending_payments')
+                  .select('id, amount, merchant, paid_at')
+                  .eq('house_id', houseId)
+                  .eq('user_id', myId)
+                  .eq('status', 'personal')
+                  .gte('paid_at', sixMonthsAgo)
+              : Promise.resolve({ data: [], error: null }),
           ]);
+          if (!stillCurrent()) return;
           if (billsRes.error) throw billsRes.error;
           if (paymentsRes.error) throw paymentsRes.error;
           if (membersRes.error) throw membersRes.error;
@@ -421,6 +481,30 @@ export const useSpendingStore = create<SpendingStore>()(
             }
           }
 
+          // ── "Just me" phone payments — all yours, never in the house view ──
+          // Missing them shouldn't hide the rest of your spending.
+          if (personalRes.error) {
+            captureError(personalRes.error, { store: 'spending', context: 'personal-payments' });
+          } else {
+            const loaded = useExpenseCategoriesStore.getState().categories.map((c) => c.name);
+            // Before the house's categories load, guess from the standard ones.
+            const names = loaded.length > 0 ? loaded : STANDARD_CATEGORIES;
+            for (const p of (personalRes.data ?? []) as Array<{
+              amount: number | string;
+              merchant: string;
+              paid_at: string;
+            }>) {
+              const when = new Date(p.paid_at);
+              if (Number.isNaN(when.getTime())) continue;
+              const cat = (
+                guessExpenseCategory(p.merchant, names) ||
+                defaultExpenseCategory(names) ||
+                'other'
+              ).toLowerCase();
+              addToTally(tally, format(when, 'yyyy-MM'), cat, Number(p.amount));
+            }
+          }
+
           // ── Build MonthSpend[] ─────────────────────────────────────────────
           const classifyHouse = (name: string): boolean =>
             recurringCategories.has(name) || isHouseCategoryName(name);
@@ -471,9 +555,11 @@ export const useSpendingStore = create<SpendingStore>()(
             };
           });
 
+          if (!stillCurrent()) return;
           set({ months, isLoading: false });
         } catch (err) {
           captureError(err, { store: 'spending', houseId, userId: currentUserId });
+          if (!stillCurrent()) return;
           set({ isLoading: false, error: 'Failed to load spending data' });
         }
       },
@@ -490,6 +576,7 @@ export const useSpendingStore = create<SpendingStore>()(
         )
           return;
 
+        const seq = ++_insightSeq;
         set({ insightLoading: true, insightError: null, insight: null });
         try {
           const { data, error } = await supabase.functions.invoke('spending-analysis', {
@@ -497,6 +584,7 @@ export const useSpendingStore = create<SpendingStore>()(
           });
           if (error) throw error;
           const insight = getPayloadInsight(data);
+          if (seq !== _insightSeq) return;
           set({
             insight,
             insightError: null,
@@ -509,6 +597,7 @@ export const useSpendingStore = create<SpendingStore>()(
           const serverMessage = await readFunctionError(err);
           const localMessage = err instanceof Error ? err.message : null;
           captureError(err, { store: 'spending', action: 'fetchInsight', houseId });
+          if (seq !== _insightSeq) return;
           set({
             insight: null,
             insightLoading: false,

@@ -317,3 +317,34 @@ export async function unregisterWebPush(userId: string, houseId: string): Promis
 
   return serverSuccess && browserSuccess;
 }
+
+/** A notification tap the service worker passed to the already-open app. */
+export interface NotificationOpen {
+  screen: string;
+  open: string;
+}
+
+/**
+ * Listens for notification taps while the web app is already open (the
+ * service worker only focuses the window, so it tells us where to go).
+ * Returns a cleanup function. Does nothing outside the web app.
+ */
+export function listenForNotificationOpens(onOpen: (tap: NotificationOpen) => void): () => void {
+  if (
+    Platform.OS !== 'web' ||
+    typeof navigator === 'undefined' ||
+    !('serviceWorker' in navigator)
+  ) {
+    return (): void => {};
+  }
+  const handler = (event: MessageEvent): void => {
+    const msg = event.data as { type?: unknown; screen?: unknown; open?: unknown } | null;
+    if (!msg || msg.type !== 'housemates:open') return;
+    if (typeof msg.screen !== 'string' || typeof msg.open !== 'string') return;
+    // Only plain in-app paths like "bills" — never a full address.
+    if (!/^[a-z0-9/_-]{1,40}$/i.test(msg.screen)) return;
+    onOpen({ screen: msg.screen, open: msg.open });
+  };
+  navigator.serviceWorker.addEventListener('message', handler);
+  return (): void => navigator.serviceWorker.removeEventListener('message', handler);
+}

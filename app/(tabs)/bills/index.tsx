@@ -51,6 +51,7 @@ import { BalancePaper } from '@components/bills/BalancePaper';
 import { CategoryWords } from '@components/bills/CategoryWords';
 import { ReceiptRoll } from '@components/bills/ReceiptRoll';
 import { DayHeader, BillLine, RecurringPaymentLine } from '@components/bills/ExpenseLines';
+import { PendingPaymentsPanel } from '@components/bills/PendingPaymentsPanel';
 
 import { mf, ms } from '@utils/responsive';
 type BillFilter = 'recurring' | 'one-off';
@@ -243,6 +244,8 @@ function BillsScreen(): React.JSX.Element {
       style={[styles.listHeaderWrap, isWide && styles.listHeaderWrapWide]}
     >
       <BackLink label={t('common.home')} />
+      {/* Phone payments (Apple Pay / Google Pay) waiting to be added. Only you see these. */}
+      <PendingPaymentsPanel />
       {/* Before the paper so it covers his lower half: peeking over its top. */}
       {mateSpot === 'peekOver' && (
         <View style={styles.mateBehind}>

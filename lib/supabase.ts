@@ -20,6 +20,9 @@ if (!supabaseUrl || !supabaseAnonKey) {
   throw new Error('Missing Supabase environment variables. Check your .env file.');
 }
 
+/** The project this build talks to (the test one on preview links), for building function addresses. */
+export const SUPABASE_URL: string = supabaseUrl;
+
 // SecureStore has a 2048-byte limit per key.
 // Supabase sessions (JWT + user object) exceed this, so we chunk large values.
 const CHUNK_SIZE = 1800;

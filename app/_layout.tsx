@@ -42,7 +42,9 @@ import { getInitialLanguage, setupI18n, isRTL as getIsRTL } from '@lib/i18n';
 import { useLanguageStore } from '@stores/languageStore';
 import { useBadgeStore } from '@stores/badgeStore';
 import { goBack } from '@stores/navigationStore';
-import { registerWebPush } from '@lib/webPush';
+import { registerWebPush, listenForNotificationOpens } from '@lib/webPush';
+import { useSpendingStore } from '@stores/spendingStore';
+import { usePendingPaymentsStore } from '@stores/pendingPaymentsStore';
 import { loadInWaves } from '@lib/loadInWaves';
 
 initErrorTracking();
@@ -396,6 +398,17 @@ export default function RootLayout(): React.JSX.Element | null {
     };
   }, [houseId, reloadMembership]);
 
+  // Tapping a "You just paid — add it?" notification while the web app is
+  // already open: go to Bills and refresh the payments waiting there.
+  useEffect((): void | (() => void) => {
+    if (!houseId) return;
+    return listenForNotificationOpens((tap) => {
+      if (tap.open !== 'pending_payments') return;
+      void usePendingPaymentsStore.getState().load(houseId);
+      router.push('/(tabs)/bills');
+    });
+  }, [houseId]);
+
   useEffect(() => {
     if (!houseId) return;
     // Wave 1: what the home and grocery screens show first.
@@ -425,6 +438,9 @@ export default function RootLayout(): React.JSX.Element | null {
     );
     return (): void => {
       cancelWaves();
+      // Private to the signed-in person: never carry them over to someone else.
+      usePendingPaymentsStore.getState().reset();
+      useSpendingStore.getState().reset();
       useHousematesStore.getState().unsubscribe();
       useBillsStore.getState().unsubscribe();
       useRecurringBillsStore.getState().unsubscribe();
