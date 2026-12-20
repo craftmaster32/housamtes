@@ -609,6 +609,7 @@ export const useParkingStore = create<ParkingStore>()(
         houseId
       ): Promise<ParkingReservationStatus> => {
         let userId = '';
+        let previousVotes: ParkingReservation['votes'] | null = null;
         try {
           const { data: sessionData } = await supabase.auth.getSession();
           userId = sessionData.session?.user.id ?? '';
@@ -627,6 +628,21 @@ export const useParkingStore = create<ParkingStore>()(
           if (alreadyVoted && isVoteChangeLocked(localReservation.date, localReservation.startTime))
             throw new Error('Your vote is locked in — the deadline is approaching');
 
+          // Show the vote at once: on a slow server the round trips below take
+          // seconds, and the button looked like it did nothing until they ended.
+          previousVotes = localReservation.votes;
+          set({
+            reservations: get().reservations.map((r) => {
+              if (r.id !== reservationId) return r;
+              const existing = r.votes.findIndex((v) => v.userId === userId);
+              const updatedVotes =
+                existing >= 0
+                  ? r.votes.map((v, i) => (i === existing ? { userId, vote } : v))
+                  : [...r.votes, { userId, vote }];
+              return { ...r, votes: updatedVotes };
+            }),
+          });
+
           const { error: voteError } = await supabase
             .from('parking_reservation_votes')
             .upsert(
@@ -637,21 +653,25 @@ export const useParkingStore = create<ParkingStore>()(
             captureError(voteError, { context: 'vote-reservation', reservationId });
             throw new Error('Could not save your vote. Please try again.');
           }
+          // Saved: a later failure (reading the tally) must not take it back off.
+          previousVotes = null;
 
-          const { data: allVotes, error: selectError } = await supabase
-            .from('parking_reservation_votes')
-            .select('user_id, vote')
-            .eq('reservation_id', reservationId);
+          // The tally and the authoritative member list (don't trust
+          // caller-supplied IDs) don't depend on each other: read both at once.
+          const [
+            { data: allVotes, error: selectError },
+            { data: memberRows, error: membersError },
+          ] = await Promise.all([
+            supabase
+              .from('parking_reservation_votes')
+              .select('user_id, vote')
+              .eq('reservation_id', reservationId),
+            supabase.from('house_members').select('user_id').eq('house_id', houseId),
+          ]);
           if (selectError) {
             captureError(selectError, { context: 'vote-tally', reservationId });
             throw new Error('Could not read vote tally. Please try again.');
           }
-
-          // Fetch authoritative member list from DB — don't trust caller-supplied IDs
-          const { data: memberRows, error: membersError } = await supabase
-            .from('house_members')
-            .select('user_id')
-            .eq('house_id', houseId);
           if (membersError) {
             captureError(membersError, { context: 'vote-members', houseId });
             throw new Error('Could not read house members. Please try again.');
@@ -741,21 +761,27 @@ export const useParkingStore = create<ParkingStore>()(
             );
           }
 
-          // Optimistic local update while realtime syncs
-          set({
-            reservations: get().reservations.map((r) => {
-              if (r.id !== reservationId) return r;
-              const existing = r.votes.findIndex((v) => v.userId === userId);
-              const updatedVotes =
-                existing >= 0
-                  ? r.votes.map((v, i) => (i === existing ? { userId, vote } : v))
-                  : [...r.votes, { userId, vote }];
-              return { ...r, votes: updatedVotes, status: statusWasUpdated ? newStatus : r.status };
-            }),
-          });
+          // The vote is already shown; add the new status while realtime syncs.
+          if (statusWasUpdated) {
+            set({
+              reservations: get().reservations.map((r) =>
+                r.id === reservationId ? { ...r, status: newStatus } : r
+              ),
+            });
+          }
 
           return statusWasUpdated ? newStatus : 'pending';
         } catch (err) {
+          // The vote didn't save: put back only this reservation's votes, as
+          // they were before the tap.
+          if (previousVotes) {
+            const restore = previousVotes;
+            set({
+              reservations: get().reservations.map((r) =>
+                r.id === reservationId ? { ...r, votes: restore } : r
+              ),
+            });
+          }
           if (err instanceof Error) throw err;
           captureError(err, { context: 'vote-reservation', reservationId, houseId, userId });
           throw new Error('Could not save your vote. Please try again.');

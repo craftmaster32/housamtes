@@ -1061,6 +1061,82 @@ describe('parkingStore — voteOnReservation', () => {
       jest.useRealTimers();
     }
   });
+
+  it('shows the vote at once, before the server answers', async () => {
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    let release: (r: { data: null; error: null }) => void = () => {};
+    const slowUpsert = new Promise<{ data: null; error: null }>((r) => {
+      release = r;
+    });
+    mockFrom
+      .mockReturnValueOnce({ upsert: (): Promise<unknown> => slowUpsert })
+      .mockReturnValueOnce(ok([{ user_id: 'u1', vote: 'approve' }]))
+      .mockReturnValueOnce(
+        ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }, { user_id: 'u3' }])
+      );
+
+    const voting = useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([
+      { userId: 'u1', vote: 'approve' },
+    ]);
+
+    release({ data: null, error: null });
+    await expect(voting).resolves.toBe('pending');
+  });
+
+  it('takes the vote back off when it fails to save', async () => {
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    mockFrom.mockReturnValueOnce(fail('offline'));
+
+    await expect(
+      useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1')
+    ).rejects.toThrow('Could not save your vote');
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([]);
+  });
+
+  it('keeps a saved vote when reading the tally fails', async () => {
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    mockFrom
+      .mockReturnValueOnce(ok())
+      .mockReturnValueOnce(fail('timeout'))
+      .mockReturnValueOnce(ok([{ user_id: 'requester' }, { user_id: 'u1' }]));
+
+    await expect(
+      useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1')
+    ).rejects.toThrow('Could not read vote tally');
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([
+      { userId: 'u1', vote: 'approve' },
+    ]);
+  });
 });
 
 describe('tallyParkingReservationVotes', () => {
