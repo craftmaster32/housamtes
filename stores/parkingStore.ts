@@ -643,6 +643,12 @@ export const useParkingStore = create<ParkingStore>()(
 
           // Show the vote at once: on a slow server the round trips below take
           // seconds, and the button looked like it did nothing until they ended.
+          // One vote save per request at a time, from any screen: a second tap
+          // while the first is still saving could otherwise be rolled back onto
+          // a vote the server never stored.
+          if (_unsavedVotes.has(reservationId))
+            throw new Error('Your last vote is still saving. Please wait a moment.');
+
           rollback = {
             previous: localReservation.votes.find((v) => v.userId === userId),
           };

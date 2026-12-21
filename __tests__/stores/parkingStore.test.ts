@@ -1179,7 +1179,7 @@ describe('parkingStore — voteOnReservation', () => {
     await voting.catch(() => undefined);
   });
 
-  it('does not settle a request while a second overlapping vote save is still running', async () => {
+  it('refuses a second vote on a request while the first is still saving', async () => {
     useParkingStore.setState({
       reservations: [
         reservation({
@@ -1190,36 +1190,27 @@ describe('parkingStore — voteOnReservation', () => {
         }),
       ],
     });
-    let releaseFirst: (r: { data: null; error: null }) => void = () => {};
-    const firstUpsert = new Promise<{ data: null; error: null }>((r) => {
+    let releaseFirst: (r: { data: null; error: { message: string } }) => void = () => {};
+    const firstUpsert = new Promise<{ data: null; error: { message: string } }>((r) => {
       releaseFirst = r;
     });
-    const secondUpsert = new Promise<{ data: null; error: null }>(() => {});
-    let call = 0;
-    mockFrom.mockImplementation(() => {
-      call += 1;
-      if (call === 1) return { upsert: (): Promise<unknown> => firstUpsert };
-      if (call === 2) return { upsert: (): Promise<unknown> => secondUpsert };
-      return ok([
-        { user_id: 'requester' },
-        { user_id: 'u1' },
-        { user_id: 'u2' },
-        { user_id: 'u3' },
-      ]);
-    });
+    mockFrom.mockReturnValueOnce({ upsert: (): Promise<unknown> => firstUpsert });
 
     const first = useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1');
-    const second = useParkingStore.getState().voteOnReservation('r1', 'reject', 'house-1');
     for (let i = 0; i < 4; i++) await Promise.resolve();
-    expect(call).toBe(2);
 
-    releaseFirst({ data: null, error: null });
-    await first.catch(() => undefined);
-    const callsBefore = mockFrom.mock.calls.length;
+    await expect(
+      useParkingStore.getState().voteOnReservation('r1', 'reject', 'house-1')
+    ).rejects.toThrow('still saving');
+    // The refused second tap changed nothing on screen.
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([
+      { userId: 'u1', vote: 'approve' },
+    ]);
 
-    await useParkingStore.getState().checkReservationAutoApply('house-1');
-    expect(mockFrom.mock.calls.length).toBe(callsBefore);
-    void second;
+    // The first save fails: nothing unsaved is left for auto-apply to use.
+    releaseFirst({ data: null, error: { message: 'offline' } });
+    await expect(first).rejects.toThrow('Could not save your vote');
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([]);
   });
 
   it('reloads from the server after a failed save, in case the same vote was saved elsewhere', async () => {
