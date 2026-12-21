@@ -1239,6 +1239,50 @@ describe('parkingStore — voteOnReservation', () => {
     }
   });
 
+  it('brings back the same vote saved from another device after this save fails', async () => {
+    useAuthStore.setState({ houseId: 'house-1' });
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    mockFrom.mockReturnValue(ok([])); // anything else the reload asks for
+    mockFrom
+      // This device's save fails...
+      .mockReturnValueOnce(fail('offline'))
+      // ...and the reload finds the same vote, saved meanwhile from another device.
+      .mockReturnValueOnce(ok([]))
+      .mockReturnValueOnce(
+        ok([
+          {
+            id: 'r1',
+            requested_by: 'requester',
+            date: futureDateStr(7),
+            start_time: null,
+            end_time: null,
+            note: '',
+            status: 'pending',
+            created_at: '2026-12-21T08:00:00Z',
+            parking_reservation_votes: [{ user_id: 'u1', vote: 'approve' }],
+          },
+        ])
+      );
+
+    await expect(
+      useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1')
+    ).rejects.toThrow('Could not save your vote');
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([
+      { userId: 'u1', vote: 'approve' },
+    ]);
+  });
+
   it('keeps a saved vote when reading the tally fails', async () => {
     useParkingStore.setState({
       reservations: [
