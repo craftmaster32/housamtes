@@ -816,12 +816,19 @@ export const useParkingStore = create<ParkingStore>()(
               }),
             });
             // The screen can't tell this failed vote from the same vote saved
-            // meanwhile from another device, so check with the server.
+            // meanwhile from another device, so check with the server. Keep the
+            // guard until that check is back: until then the screen may be
+            // missing a stored vote, and auto-apply must not settle on it.
+            const releaseGuard = holdsGuard;
+            holdsGuard = false;
             void get()
               .load(houseId)
-              .catch(() => undefined);
+              .catch(() => undefined)
+              .finally(() => {
+                if (releaseGuard) markVoteSettled(reservationId);
+              });
           }
-          // Let the next vote start only now that this one is off the screen.
+          // Nothing was put on screen: let the next vote start now.
           if (holdsGuard) markVoteSettled(reservationId);
           if (err instanceof Error) throw err;
           captureError(err, { context: 'vote-reservation', reservationId, houseId, userId });

@@ -1270,6 +1270,52 @@ describe('parkingStore — voteOnReservation', () => {
     }
   });
 
+  it('does not settle a request from a failed vote until the server check is back', async () => {
+    const realLoad = useParkingStore.getState().load;
+    let finishReload: () => void = () => {};
+    const reload = jest.fn(
+      () =>
+        new Promise<void>((r) => {
+          finishReload = r;
+        })
+    );
+    try {
+      useParkingStore.setState({
+        load: reload,
+        reservations: [
+          reservation({
+            id: 'r1',
+            requestedBy: 'requester',
+            status: 'pending',
+            date: futureDateStr(7),
+          }),
+        ],
+      });
+      mockFrom.mockReturnValueOnce(fail('offline'));
+
+      await expect(
+        useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1')
+      ).rejects.toThrow('Could not save your vote');
+      expect(reload).toHaveBeenCalledWith('house-1');
+
+      // The vote is off the screen but the server check is not back yet: the
+      // screen may be missing a stored vote, so auto-apply leaves r1 alone.
+      mockFrom.mockReturnValue(ok([{ user_id: 'requester' }, { user_id: 'u1' }]));
+      const callsBefore = mockFrom.mock.calls.length;
+      await useParkingStore.getState().checkReservationAutoApply('house-1');
+      expect(mockFrom.mock.calls.length).toBe(callsBefore);
+
+      // Once the check is back, r1 is looked at again.
+      finishReload();
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      await useParkingStore.getState().checkReservationAutoApply('house-1');
+      expect(mockFrom.mock.calls.length).toBeGreaterThan(callsBefore);
+    } finally {
+      finishReload();
+      useParkingStore.setState({ load: realLoad });
+    }
+  });
+
   it('reloads from the server after a failed save, in case the same vote was saved elsewhere', async () => {
     const realLoad = useParkingStore.getState().load;
     const reload = jest.fn(() => Promise.resolve());
