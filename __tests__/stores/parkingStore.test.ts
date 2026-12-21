@@ -1114,6 +1114,73 @@ describe('parkingStore — voteOnReservation', () => {
     expect(useParkingStore.getState().reservations[0].votes).toEqual([]);
   });
 
+  it('keeps a vote from another housemate that arrived while the failed save was pending', async () => {
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    let release: (r: { data: null; error: { message: string } }) => void = () => {};
+    const slowUpsert = new Promise<{ data: null; error: { message: string } }>((r) => {
+      release = r;
+    });
+    mockFrom.mockReturnValueOnce({ upsert: (): Promise<unknown> => slowUpsert });
+
+    const voting = useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1');
+    await Promise.resolve();
+    // A reload brings in u2's vote while ours is still saving.
+    useParkingStore.setState({
+      reservations: useParkingStore
+        .getState()
+        .reservations.map((r) => ({
+          ...r,
+          votes: [...r.votes, { userId: 'u2', vote: 'reject' as const }],
+        })),
+    });
+
+    release({ data: null, error: { message: 'offline' } });
+    await expect(voting).rejects.toThrow('Could not save your vote');
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([
+      { userId: 'u2', vote: 'reject' },
+    ]);
+  });
+
+  it('does not settle a request on a vote that is still saving', async () => {
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    let release: (r: { data: null; error: null }) => void = () => {};
+    const slowUpsert = new Promise<{ data: null; error: null }>((r) => {
+      release = r;
+    });
+    mockFrom
+      .mockReturnValueOnce({ upsert: (): Promise<unknown> => slowUpsert })
+      .mockReturnValue(ok([{ user_id: 'requester' }, { user_id: 'u1' }]));
+
+    const voting = useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1');
+    await Promise.resolve();
+    const callsBefore = mockFrom.mock.calls.length;
+
+    await useParkingStore.getState().checkReservationAutoApply('house-1');
+    expect(mockFrom.mock.calls.length).toBe(callsBefore);
+    expect(useParkingStore.getState().reservations[0].status).toBe('pending');
+
+    release({ data: null, error: null });
+    await voting.catch(() => undefined);
+  });
+
   it('keeps a saved vote when reading the tally fails', async () => {
     useParkingStore.setState({
       reservations: [

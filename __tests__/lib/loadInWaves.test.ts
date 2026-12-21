@@ -1,4 +1,9 @@
-import { loadInWaves, SECOND_WAVE_CONCURRENCY, SECOND_WAVE_MAX_WAIT_MS } from '@lib/loadInWaves';
+import {
+  loadInWaves,
+  SECOND_WAVE_CONCURRENCY,
+  SECOND_WAVE_MAX_WAIT_MS,
+  SECOND_WAVE_TASK_TIMEOUT_MS,
+} from '@lib/loadInWaves';
 
 jest.mock('react-native', () => ({
   InteractionManager: {
@@ -113,5 +118,26 @@ describe('loadInWaves', () => {
     loads[0].resolve();
     await flush();
     expect(tasks[SECOND_WAVE_CONCURRENCY]).not.toHaveBeenCalled();
+  });
+
+  it('frees the slot of a load that never answers, once, at its deadline', async () => {
+    const stuck = Array.from({ length: SECOND_WAVE_CONCURRENCY }, () => deferred());
+    const later = jest.fn(() => Promise.resolve());
+    const extra = jest.fn(() => Promise.resolve());
+    const tasks = [...stuck.map((d) => jest.fn(() => d.promise)), later, extra];
+
+    loadInWaves(() => [], tasks);
+    await flush();
+    expect(later).not.toHaveBeenCalled();
+
+    jest.advanceTimersByTime(SECOND_WAVE_TASK_TIMEOUT_MS);
+    await flush();
+    expect(later).toHaveBeenCalledTimes(1);
+    expect(extra).toHaveBeenCalledTimes(1);
+
+    // A late answer after the deadline starts nothing more.
+    stuck.forEach((d) => d.resolve());
+    await flush();
+    tasks.forEach((t) => expect(t).toHaveBeenCalledTimes(1));
   });
 });

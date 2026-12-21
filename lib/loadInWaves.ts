@@ -12,6 +12,10 @@ import { InteractionManager } from 'react-native';
 export const SECOND_WAVE_MAX_WAIT_MS = 15_000;
 // How many second-wave loads run at the same time.
 export const SECOND_WAVE_CONCURRENCY = 3;
+// A second-wave load that hasn't answered by then gives up its slot, so one
+// request stuck on a dead connection can't hold back the loads queued behind
+// it. The request itself keeps going and still updates its screen if it ends.
+export const SECOND_WAVE_TASK_TIMEOUT_MS = 20_000;
 
 /** One second-wave load. A returned promise holds its slot until it settles. */
 export type WaveTask = () => unknown;
@@ -36,15 +40,26 @@ export function loadInWaves(
       if (cancelled) return;
       const task = queue.shift();
       if (!task) return;
+      let released = false;
+      let deadline: ReturnType<typeof setTimeout> | null = null;
+      // Frees this task's slot exactly once: when it settles or at its deadline,
+      // whichever comes first.
+      const release = (): void => {
+        if (released) return;
+        released = true;
+        if (deadline) clearTimeout(deadline);
+        next();
+      };
       let result: unknown;
       try {
         result = task();
       } catch {
         result = undefined;
       }
+      deadline = setTimeout(release, SECOND_WAVE_TASK_TIMEOUT_MS);
       void Promise.resolve(result)
         .catch(() => undefined)
-        .then(next);
+        .then(release);
     };
     for (let i = 0; i < SECOND_WAVE_CONCURRENCY; i++) next();
   };

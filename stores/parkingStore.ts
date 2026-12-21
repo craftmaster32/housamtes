@@ -74,6 +74,10 @@ let _channelHouseId: string | null = null;
 // sequence number against this before committing state or (re)subscribing, so a
 // stale load can neither overwrite newer data nor recreate a channel after cleanup.
 let _loadSeq = 0;
+// Reservations with a vote shown on screen but not yet saved. The auto-apply
+// check skips them, so it never settles a request on a vote the server may
+// still refuse.
+const _unsavedVotes = new Set<string>();
 
 export function tallyParkingReservationVotes(
   votes: ParkingVote[],
@@ -609,7 +613,8 @@ export const useParkingStore = create<ParkingStore>()(
         houseId
       ): Promise<ParkingReservationStatus> => {
         let userId = '';
-        let previousVotes: ParkingReservation['votes'] | null = null;
+        // This person's vote before the tap, kept until the new vote is saved.
+        let rollback: { previous: ParkingReservation['votes'][number] | undefined } | null = null;
         try {
           const { data: sessionData } = await supabase.auth.getSession();
           userId = sessionData.session?.user.id ?? '';
@@ -630,7 +635,10 @@ export const useParkingStore = create<ParkingStore>()(
 
           // Show the vote at once: on a slow server the round trips below take
           // seconds, and the button looked like it did nothing until they ended.
-          previousVotes = localReservation.votes;
+          rollback = {
+            previous: localReservation.votes.find((v) => v.userId === userId),
+          };
+          _unsavedVotes.add(reservationId);
           set({
             reservations: get().reservations.map((r) => {
               if (r.id !== reservationId) return r;
@@ -648,13 +656,23 @@ export const useParkingStore = create<ParkingStore>()(
             .upsert(
               { reservation_id: reservationId, house_id: houseId, user_id: userId, vote },
               { onConflict: 'reservation_id,user_id' }
+            )
+            .then(
+              (res) => {
+                _unsavedVotes.delete(reservationId);
+                return res;
+              },
+              (upsertErr: unknown) => {
+                _unsavedVotes.delete(reservationId);
+                throw upsertErr;
+              }
             );
           if (voteError) {
             captureError(voteError, { context: 'vote-reservation', reservationId });
             throw new Error('Could not save your vote. Please try again.');
           }
           // Saved: a later failure (reading the tally) must not take it back off.
-          previousVotes = null;
+          rollback = null;
 
           // The tally and the authoritative member list (don't trust
           // caller-supplied IDs) don't depend on each other: read both at once.
@@ -772,14 +790,19 @@ export const useParkingStore = create<ParkingStore>()(
 
           return statusWasUpdated ? newStatus : 'pending';
         } catch (err) {
-          // The vote didn't save: put back only this reservation's votes, as
-          // they were before the tap.
-          if (previousVotes) {
-            const restore = previousVotes;
+          // The vote didn't save: put back only this person's vote as it was
+          // before the tap. Other housemates' votes that arrived meanwhile stay,
+          // and a newer vote of theirs that replaced this one is left alone.
+          if (rollback) {
+            const { previous } = rollback;
             set({
-              reservations: get().reservations.map((r) =>
-                r.id === reservationId ? { ...r, votes: restore } : r
-              ),
+              reservations: get().reservations.map((r) => {
+                if (r.id !== reservationId) return r;
+                const mine = r.votes.find((v) => v.userId === userId);
+                if (!mine || mine.vote !== vote) return r;
+                const others = r.votes.filter((v) => v.userId !== userId);
+                return { ...r, votes: previous ? [...others, previous] : others };
+              }),
             });
           }
           if (err instanceof Error) throw err;
@@ -838,7 +861,9 @@ export const useParkingStore = create<ParkingStore>()(
           // Resolve pending reservations: past-due ones by the same logic as the
           // cron, and upcoming ones whose votes already decide the outcome (e.g. a
           // vote cast before the "half is enough" rule, or a member who left).
-          const pending = get().reservations.filter((r) => r.status === 'pending');
+          const pending = get().reservations.filter(
+            (r) => r.status === 'pending' && !_unsavedVotes.has(r.id)
+          );
           if (pending.length > 0) {
             const { data: memberRows, error: membersError } = await supabase
               .from('house_members')
