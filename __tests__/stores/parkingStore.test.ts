@@ -29,7 +29,7 @@ import {
   __resetParkingVoteGuards,
   type ParkingReservation,
 } from '../../stores/parkingStore';
-import { ok, fail } from '../__helpers__/supabaseMock';
+import { ok, fail, dbResult } from '../__helpers__/supabaseMock';
 import { useAuthStore } from '../../stores/authStore';
 
 // ── Module mocks ──────────────────────────────────────────────────────────────
@@ -1490,6 +1490,21 @@ describe('parkingStore — voteOnReservation', () => {
           ])
         )
         .mockReturnValueOnce(ok([{ id: 'r1' }]));
+
+      await useParkingStore.getState().checkReservationAutoApply('house-1');
+      expect(useParkingStore.getState().reservations[0].status).toBe('pending');
+      expect(updateCalls()).toBe(0);
+    });
+
+    it('settles nothing when the server left some votes out of its answer', async () => {
+      upcoming([]);
+      // One vote came back, but the server counts 1500 for these requests.
+      const partPage = {
+        data: [{ reservation_id: 'r1', user_id: 'u1', vote: 'approve' }],
+        error: null,
+        count: 1500,
+      };
+      mockFrom.mockReturnValueOnce(twoVoters).mockReturnValueOnce(dbResult(partPage));
 
       await useParkingStore.getState().checkReservationAutoApply('house-1');
       expect(useParkingStore.getState().reservations[0].status).toBe('pending');

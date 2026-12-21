@@ -78,6 +78,8 @@ let _loadSeq = 0;
 // saves are still running for each. The auto-apply check skips them, so it
 // never settles a request on a vote the server may still refuse.
 const _unsavedVotes = new Map<string, number>();
+// Most rows the server returns for one read (Supabase's default page size).
+const MAX_ROWS_PER_READ = 1000;
 // This person's latest vote on each reservation, kept from the tap until a
 // load that started after the save landed. A load whose query may have run
 // before the save landed keeps it on screen, so it doesn't vanish. savedAt is
@@ -928,12 +930,12 @@ export const useParkingStore = create<ParkingStore>()(
             // and was taken back, or miss one cast on another device.
             const [
               { data: memberRows, error: membersError },
-              { data: voteRows, error: votesError },
+              { data: voteRows, error: votesError, count: voteCount },
             ] = await Promise.all([
               supabase.from('house_members').select('user_id').eq('house_id', houseId),
               supabase
                 .from('parking_reservation_votes')
-                .select('reservation_id, user_id, vote')
+                .select('reservation_id, user_id, vote', { count: 'exact' })
                 .in(
                   'reservation_id',
                   pending.map((r) => r.id)
@@ -943,6 +945,13 @@ export const useParkingStore = create<ParkingStore>()(
             if (votesError) {
               captureError(votesError, { context: 'checkReservationAutoApply:votes', houseId });
             }
+            // The server returns at most one page of rows. If some votes were
+            // left out, settling could count too few of them, so settle nothing.
+            const gotRows = (voteRows ?? []).length;
+            const votesComplete =
+              voteCount === null || voteCount === undefined
+                ? gotRows < MAX_ROWS_PER_READ
+                : gotRows >= voteCount;
             const serverVotes = (
               (voteRows ?? []) as { reservation_id: string; user_id: string; vote: string }[]
             ).map((v) => ({
@@ -952,7 +961,7 @@ export const useParkingStore = create<ParkingStore>()(
             }));
 
             // Without the server's votes nothing can be settled safely.
-            for (const r of votesError ? [] : pending) {
+            for (const r of votesError || !votesComplete ? [] : pending) {
               const votes: ParkingVote[] = serverVotes
                 .filter((v) => v.reservationId === r.id)
                 .map(({ userId, vote }) => ({ userId, vote }));
