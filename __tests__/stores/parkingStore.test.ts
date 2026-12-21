@@ -1213,6 +1213,63 @@ describe('parkingStore — voteOnReservation', () => {
     expect(useParkingStore.getState().reservations[0].votes).toEqual([]);
   });
 
+  it('leaves no unsaved vote when a second tap lands as the first save fails', async () => {
+    const { supabase } = jest.requireMock('@lib/supabase') as {
+      supabase: { auth: { getSession: jest.Mock } };
+    };
+    const realLoad = useParkingStore.getState().load;
+    try {
+      useParkingStore.setState({
+        // Keep the server reload out of this test: it is about the local guard.
+        load: jest.fn(() => Promise.resolve()),
+        reservations: [
+          reservation({
+            id: 'r1',
+            requestedBy: 'requester',
+            status: 'pending',
+            date: futureDateStr(7),
+          }),
+        ],
+      });
+      let releaseFirst: (r: { data: null; error: { message: string } }) => void = () => {};
+      const firstUpsert = new Promise<{ data: null; error: { message: string } }>((r) => {
+        releaseFirst = r;
+      });
+      const session = { data: { session: { user: { id: 'u1' } } } };
+      let resumeSecond: (s: typeof session) => void = () => {};
+      // The second tap's sign-in check finishes the moment the first save
+      // settles, before the first call has taken its vote back off the screen.
+      supabase.auth.getSession
+        .mockImplementationOnce(() => Promise.resolve(session))
+        .mockImplementationOnce(
+          () =>
+            new Promise<typeof session>((r) => {
+              resumeSecond = r;
+            })
+        );
+      mockFrom
+        .mockReturnValueOnce({
+          upsert: (): Promise<unknown> => {
+            void firstUpsert.then(() => resumeSecond(session));
+            return firstUpsert;
+          },
+        })
+        .mockReturnValueOnce(fail('offline'));
+
+      const first = useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1');
+      const second = useParkingStore.getState().voteOnReservation('r1', 'reject', 'house-1');
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      releaseFirst({ data: null, error: { message: 'offline' } });
+
+      await expect(first).rejects.toThrow('Could not save your vote');
+      await expect(second).rejects.toThrow();
+      // Neither vote was saved, so none is left on screen for auto-apply to use.
+      expect(useParkingStore.getState().reservations[0].votes).toEqual([]);
+    } finally {
+      useParkingStore.setState({ load: realLoad });
+    }
+  });
+
   it('reloads from the server after a failed save, in case the same vote was saved elsewhere', async () => {
     const realLoad = useParkingStore.getState().load;
     const reload = jest.fn(() => Promise.resolve());

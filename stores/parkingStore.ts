@@ -623,6 +623,10 @@ export const useParkingStore = create<ParkingStore>()(
         let userId = '';
         // This person's vote before the tap, kept until the new vote is saved.
         let rollback: { previous: ParkingReservation['votes'][number] | undefined } | null = null;
+        // True while this call holds the one-save-at-a-time guard. It is let go
+        // only once the vote is saved or, if it failed, taken back off screen,
+        // so no other vote can start in between and keep the unsaved one.
+        let holdsGuard = false;
         try {
           const { data: sessionData } = await supabase.auth.getSession();
           userId = sessionData.session?.user.id ?? '';
@@ -653,6 +657,7 @@ export const useParkingStore = create<ParkingStore>()(
             previous: localReservation.votes.find((v) => v.userId === userId),
           };
           markVoteSaving(reservationId);
+          holdsGuard = true;
           set({
             reservations: get().reservations.map((r) => {
               if (r.id !== reservationId) return r;
@@ -670,16 +675,6 @@ export const useParkingStore = create<ParkingStore>()(
             .upsert(
               { reservation_id: reservationId, house_id: houseId, user_id: userId, vote },
               { onConflict: 'reservation_id,user_id' }
-            )
-            .then(
-              (res) => {
-                markVoteSettled(reservationId);
-                return res;
-              },
-              (upsertErr: unknown) => {
-                markVoteSettled(reservationId);
-                throw upsertErr;
-              }
             );
           if (voteError) {
             captureError(voteError, { context: 'vote-reservation', reservationId });
@@ -687,6 +682,8 @@ export const useParkingStore = create<ParkingStore>()(
           }
           // Saved: a later failure (reading the tally) must not take it back off.
           rollback = null;
+          markVoteSettled(reservationId);
+          holdsGuard = false;
 
           // The tally and the authoritative member list (don't trust
           // caller-supplied IDs) don't depend on each other: read both at once.
@@ -824,6 +821,8 @@ export const useParkingStore = create<ParkingStore>()(
               .load(houseId)
               .catch(() => undefined);
           }
+          // Let the next vote start only now that this one is off the screen.
+          if (holdsGuard) markVoteSettled(reservationId);
           if (err instanceof Error) throw err;
           captureError(err, { context: 'vote-reservation', reservationId, houseId, userId });
           throw new Error('Could not save your vote. Please try again.');
