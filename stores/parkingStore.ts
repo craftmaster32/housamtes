@@ -812,6 +812,11 @@ export const useParkingStore = create<ParkingStore>()(
                 return { ...r, votes: previous ? [...others, previous] : others };
               }),
             });
+            // The screen can't tell this failed vote from the same vote saved
+            // meanwhile from another device, so check with the server.
+            void get()
+              .load(houseId)
+              .catch(() => undefined);
           }
           if (err instanceof Error) throw err;
           captureError(err, { context: 'vote-reservation', reservationId, houseId, userId });

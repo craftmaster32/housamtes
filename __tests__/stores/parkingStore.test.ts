@@ -1222,6 +1222,32 @@ describe('parkingStore — voteOnReservation', () => {
     void second;
   });
 
+  it('reloads from the server after a failed save, in case the same vote was saved elsewhere', async () => {
+    const realLoad = useParkingStore.getState().load;
+    const reload = jest.fn(() => Promise.resolve());
+    try {
+      useParkingStore.setState({
+        load: reload,
+        reservations: [
+          reservation({
+            id: 'r1',
+            requestedBy: 'requester',
+            status: 'pending',
+            date: futureDateStr(7),
+          }),
+        ],
+      });
+      mockFrom.mockReturnValueOnce(fail('offline'));
+
+      await expect(
+        useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1')
+      ).rejects.toThrow('Could not save your vote');
+      expect(reload).toHaveBeenCalledWith('house-1');
+    } finally {
+      useParkingStore.setState({ load: realLoad });
+    }
+  });
+
   it('keeps a saved vote when reading the tally fails', async () => {
     useParkingStore.setState({
       reservations: [
