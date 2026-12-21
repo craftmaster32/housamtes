@@ -1193,6 +1193,69 @@ describe('parkingStore — voteOnReservation', () => {
     ]);
   });
 
+  it('keeps a saved vote when a load that started before the save lands after it', async () => {
+    useAuthStore.setState({ houseId: 'house-1' });
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    const serverRow = (votes: { user_id: string; vote: string }[]): Record<string, unknown> => ({
+      id: 'r1',
+      requested_by: 'requester',
+      date: futureDateStr(7),
+      start_time: null,
+      end_time: null,
+      note: '',
+      status: 'pending',
+      created_at: '2026-12-21T08:00:00Z',
+      parking_reservation_votes: votes,
+    });
+    let releaseUpsert: (r: { data: null; error: null }) => void = () => {};
+    const slowUpsert = new Promise<{ data: null; error: null }>((r) => {
+      releaseUpsert = r;
+    });
+    let releaseRows: (r: unknown) => void = () => {};
+    const slowRows = new Promise((r) => {
+      releaseRows = r;
+    });
+    const rowsChain: Record<string, unknown> = {};
+    for (const step of ['select', 'eq']) rowsChain[step] = (): unknown => rowsChain;
+    rowsChain.order = (): Promise<unknown> => slowRows;
+    mockFrom.mockReturnValue(ok([]));
+    mockFrom
+      .mockReturnValueOnce({ upsert: (): Promise<unknown> => slowUpsert })
+      .mockReturnValueOnce(ok([])) // the early load: sessions
+      .mockReturnValueOnce(rowsChain) // the early load: reservations, held open
+      .mockReturnValueOnce(ok([{ user_id: 'u1', vote: 'approve' }])) // the tally
+      .mockReturnValueOnce(
+        ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }, { user_id: 'u3' }])
+      );
+
+    const voting = useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1');
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    // This load reads the votes before the save lands...
+    const earlyLoad = useParkingStore.getState().load('house-1');
+    releaseUpsert({ data: null, error: null });
+    await expect(voting).resolves.toBe('pending');
+    // ...and shows its result only after the save landed.
+    releaseRows({ data: [serverRow([])], error: null });
+    await earlyLoad;
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([
+      { userId: 'u1', vote: 'approve' },
+    ]);
+
+    // A load that starts after the save goes by the server again.
+    mockFrom.mockReturnValueOnce(ok([])).mockReturnValueOnce(ok([serverRow([])]));
+    await useParkingStore.getState().load('house-1');
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([]);
+  });
+
   it('takes the vote back off when it fails to save', async () => {
     useParkingStore.setState({
       reservations: [

@@ -78,9 +78,11 @@ let _loadSeq = 0;
 // saves are still running for each. The auto-apply check skips them, so it
 // never settles a request on a vote the server may still refuse.
 const _unsavedVotes = new Map<string, number>();
-// The vote shown on screen for each reservation while it is saving. A load
-// whose query ran before the save landed keeps it, so it doesn't vanish.
-const _savingVoteValues = new Map<string, ParkingVote>();
+// This person's latest vote on each reservation, kept from the tap until a
+// load that started after the save landed. A load whose query may have run
+// before the save landed keeps it on screen, so it doesn't vanish. savedAt is
+// the load sequence when the save landed; unset while it is still saving.
+const _savingVoteValues = new Map<string, { vote: ParkingVote; savedAt?: number }>();
 // Put this person's vote on a reservation's vote list, replacing any earlier one.
 function withVote(votes: ParkingVote[], mine: ParkingVote): ParkingVote[] {
   const others = votes.filter((v) => v.userId !== mine.userId);
@@ -378,15 +380,21 @@ export const useParkingStore = create<ParkingStore>()(
             ),
             autoClaimed: r.auto_claimed === true,
           }));
-          // A vote still saving stays on screen: this query may have run
-          // before the save landed. Everyone else's votes come from the server.
+          // A vote this load may have missed stays on screen: it is still saving,
+          // or it landed after this load started. Everyone else's votes come
+          // from the server.
           const reservations = loaded.map((r) => {
-            const saving = _savingVoteValues.get(r.id);
-            return saving ? { ...r, votes: withVote(r.votes, saving) } : r;
+            const mine = _savingVoteValues.get(r.id);
+            const mayBeMissing = mine && (mine.savedAt === undefined || mine.savedAt >= seq);
+            return mine && mayBeMissing ? { ...r, votes: withVote(r.votes, mine.vote) } : r;
           });
           // A newer load (or unsubscribe) superseded this one — drop its result.
           if (seq !== _loadSeq) return;
           set({ current, reservations, isLoading: false, error: null });
+          // This load started after these saves landed, so it has them.
+          for (const [id, mine] of _savingVoteValues) {
+            if (mine.savedAt !== undefined && mine.savedAt < seq) _savingVoteValues.delete(id);
+          }
           // These votes came from the server after the failed votes were taken
           // back, so those requests can be settled again.
           for (const [id, markedAt] of _votesNeedServerCheck) {
@@ -689,7 +697,7 @@ export const useParkingStore = create<ParkingStore>()(
             previous: localReservation.votes.find((v) => v.userId === userId),
           };
           markVoteSaving(reservationId);
-          _savingVoteValues.set(reservationId, { userId, vote });
+          _savingVoteValues.set(reservationId, { vote: { userId, vote } });
           holdsGuard = true;
           set({
             reservations: get().reservations.map((r) => {
@@ -715,7 +723,8 @@ export const useParkingStore = create<ParkingStore>()(
           }
           // Saved: a later failure (reading the tally) must not take it back off.
           rollback = null;
-          _savingVoteValues.delete(reservationId);
+          // Saved. Loads that started before now may still miss it.
+          _savingVoteValues.set(reservationId, { vote: { userId, vote }, savedAt: _loadSeq });
           markVoteSettled(reservationId);
           // A load that ran before the save landed may have dropped it from
           // the screen: put it back.
