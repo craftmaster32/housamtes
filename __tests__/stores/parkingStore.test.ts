@@ -629,6 +629,7 @@ describe('parkingStore — checkReservationAutoApply', () => {
 
     mockFrom
       .mockReturnValueOnce(ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }])) // house_members
+      .mockReturnValueOnce(ok([{ reservation_id: 'r-pending', user_id: 'u1', vote: 'approve' }])) // server votes
       .mockReturnValueOnce(ok([{ id: 'r-pending' }])) // update to approved
       .mockReturnValueOnce(ok(null)) // active session check
       .mockReturnValueOnce(ok({ id: 'ps-new', occupant: 'requester', start_time: '00:00' })); // insert session
@@ -657,6 +658,7 @@ describe('parkingStore — checkReservationAutoApply', () => {
 
     mockFrom
       .mockReturnValueOnce(ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }])) // house_members
+      .mockReturnValueOnce(ok([{ reservation_id: 'r-pending', user_id: 'u1', vote: 'reject' }])) // server votes
       .mockReturnValueOnce(ok([{ id: 'r-pending' }])); // update to rejected
 
     await useParkingStore.getState().checkReservationAutoApply('house-1');
@@ -681,6 +683,7 @@ describe('parkingStore — checkReservationAutoApply', () => {
 
     mockFrom
       .mockReturnValueOnce(ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }])) // house_members
+      .mockReturnValueOnce(ok([{ reservation_id: 'r-upcoming', user_id: 'u1', vote: 'approve' }])) // server votes
       .mockReturnValueOnce(ok([{ id: 'r-upcoming' }])); // update to approved
 
     await useParkingStore.getState().checkReservationAutoApply('house-1');
@@ -702,14 +705,14 @@ describe('parkingStore — checkReservationAutoApply', () => {
       ],
     });
 
-    mockFrom.mockReturnValueOnce(
-      ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }])
-    ); // house_members
+    mockFrom
+      .mockReturnValueOnce(ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }])) // house_members
+      .mockReturnValueOnce(ok([])); // server votes
 
     await useParkingStore.getState().checkReservationAutoApply('house-1');
 
     expect(useParkingStore.getState().reservations[0].status).toBe('pending');
-    expect(mockFrom).toHaveBeenCalledTimes(1); // no status update
+    expect(mockFrom).toHaveBeenCalledTimes(2); // no status update
   });
 
   it('aborts auto-claim when server confirms an active session already exists', async () => {
@@ -1431,96 +1434,75 @@ describe('parkingStore — voteOnReservation', () => {
     }
   });
 
-  describe('after a failed vote, until the server votes are back', () => {
-    const serverRow = {
-      id: 'r1',
-      requested_by: 'requester',
-      date: futureDateStr(7),
-      start_time: null,
-      end_time: null,
-      note: '',
-      status: 'pending',
-      created_at: '2026-12-21T08:00:00Z',
-      parking_reservation_votes: [{ user_id: 'u1', vote: 'approve' }],
-    };
-    const flush = async (): Promise<void> => {
-      for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
-    };
-    // How many server calls one auto-apply pass makes right now.
-    const autoApplyCalls = async (): Promise<number> => {
-      const before = mockFrom.mock.calls.length;
-      await useParkingStore.getState().checkReservationAutoApply('house-1');
-      return mockFrom.mock.calls.length - before;
-    };
-    const failVote = async (): Promise<void> => {
-      await expect(
-        useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1')
-      ).rejects.toThrow('Could not save your vote');
-    };
-
-    beforeEach(() => {
-      useAuthStore.setState({ houseId: 'house-1' });
+  describe('settling a request goes by the votes the server holds', () => {
+    const upcoming = (votes: ParkingReservation['votes']): void => {
       useParkingStore.setState({
+        current: null,
         reservations: [
           reservation({
             id: 'r1',
             requestedBy: 'requester',
             status: 'pending',
             date: futureDateStr(7),
+            votes,
           }),
         ],
       });
-      mockFrom.mockReturnValue(ok([{ user_id: 'requester' }, { user_id: 'u1' }]));
-    });
+    };
+    const twoVoters = ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }]);
+    const updateCalls = (): number =>
+      mockFrom.mock.calls.filter((c) => c[0] === 'parking_reservations').length;
 
-    it('leaves the request alone when the server check fails', async () => {
+    it('settles from a vote the server holds that the screen is missing', async () => {
+      // e.g. this device's save failed and was taken back, but the same vote
+      // was saved from another device.
+      upcoming([]);
       mockFrom
-        .mockReturnValueOnce(fail('offline')) // the vote
-        .mockReturnValueOnce(fail('offline')) // the check: sessions
-        .mockReturnValueOnce(fail('offline')); // the check: reservations
-      await failVote();
-      await flush();
+        .mockReturnValueOnce(twoVoters)
+        .mockReturnValueOnce(ok([{ reservation_id: 'r1', user_id: 'u1', vote: 'approve' }]))
+        .mockReturnValueOnce(ok([{ id: 'r1' }]));
 
-      expect(await autoApplyCalls()).toBe(0);
-    });
-
-    it('leaves the request alone when the server check is dropped for a newer one', async () => {
-      let releaseSessions: (r: unknown) => void = () => {};
-      const sessionsQuery = new Promise((r) => {
-        releaseSessions = r;
-      });
-      // The check's first query, held open until released below.
-      const chain: Record<string, unknown> = {};
-      for (const step of ['select', 'eq', 'order']) chain[step] = (): unknown => chain;
-      chain.limit = (): Promise<unknown> => sessionsQuery;
-      const slowSessions = chain;
-      mockFrom
-        .mockReturnValueOnce(fail('offline')) // the vote
-        .mockReturnValueOnce(slowSessions)
-        .mockReturnValueOnce(ok([serverRow]));
-      await failVote();
-      // Leaving the screen drops the check before it shows anything.
-      useParkingStore.getState().unsubscribe();
-      releaseSessions({ data: [], error: null });
-      await flush();
-
-      expect(useParkingStore.getState().reservations[0].votes).toEqual([]);
-      expect(await autoApplyCalls()).toBe(0);
-    });
-
-    it('settles the request again once the server votes are on screen', async () => {
-      mockFrom
-        .mockReturnValueOnce(fail('offline')) // the vote
-        .mockReturnValueOnce(ok([])) // the check: sessions
-        .mockReturnValueOnce(ok([serverRow])); // the check: reservations
-      await failVote();
-      await flush();
-
-      expect(useParkingStore.getState().reservations[0].votes).toEqual([
-        { userId: 'u1', vote: 'approve' },
-      ]);
-      // The check's own auto-apply pass settles it from the server's votes.
+      await useParkingStore.getState().checkReservationAutoApply('house-1');
       expect(useParkingStore.getState().reservations[0].status).toBe('approved');
+    });
+
+    it('does not settle from votes on screen that the server no longer holds', async () => {
+      // The screen shows u1 and u2 approving (half of four: approved). On the
+      // server u1 changed to reject on another device, so the request is open.
+      upcoming([
+        { userId: 'u1', vote: 'approve' },
+        { userId: 'u2', vote: 'approve' },
+      ]);
+      mockFrom
+        .mockReturnValueOnce(
+          ok([
+            { user_id: 'requester' },
+            { user_id: 'u1' },
+            { user_id: 'u2' },
+            { user_id: 'u3' },
+            { user_id: 'u4' },
+          ])
+        )
+        .mockReturnValueOnce(
+          ok([
+            { reservation_id: 'r1', user_id: 'u1', vote: 'reject' },
+            { reservation_id: 'r1', user_id: 'u2', vote: 'approve' },
+          ])
+        )
+        .mockReturnValueOnce(ok([{ id: 'r1' }]));
+
+      await useParkingStore.getState().checkReservationAutoApply('house-1');
+      expect(useParkingStore.getState().reservations[0].status).toBe('pending');
+      expect(updateCalls()).toBe(0);
+    });
+
+    it('settles nothing when the server votes cannot be read', async () => {
+      upcoming([{ userId: 'u1', vote: 'approve' }]);
+      mockFrom.mockReturnValueOnce(twoVoters).mockReturnValueOnce(fail('offline'));
+
+      await useParkingStore.getState().checkReservationAutoApply('house-1');
+      expect(useParkingStore.getState().reservations[0].status).toBe('pending');
+      expect(updateCalls()).toBe(0);
     });
   });
 

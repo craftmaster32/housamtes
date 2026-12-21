@@ -96,18 +96,12 @@ function markVoteSettled(reservationId: string): void {
   if (left > 0) _unsavedVotes.set(reservationId, left);
   else _unsavedVotes.delete(reservationId);
 }
-// Reservations whose votes on screen may be missing one the server stored,
-// after a failed vote was taken back off. Each maps to the load sequence at
-// that moment. The auto-apply check skips them until a load that started
-// later has put the server's votes on screen.
-const _votesNeedServerCheck = new Map<string, number>();
 
 // Exposed for tests so the module-level vote guards can be reset between
 // cases. Not used by the app.
 export function __resetParkingVoteGuards(): void {
   _unsavedVotes.clear();
   _savingVoteValues.clear();
-  _votesNeedServerCheck.clear();
 }
 
 export function tallyParkingReservationVotes(
@@ -394,11 +388,6 @@ export const useParkingStore = create<ParkingStore>()(
           // This load started after these saves landed, so it has them.
           for (const [id, mine] of _savingVoteValues) {
             if (mine.savedAt !== undefined && mine.savedAt < seq) _savingVoteValues.delete(id);
-          }
-          // These votes came from the server after the failed votes were taken
-          // back, so those requests can be settled again.
-          for (const [id, markedAt] of _votesNeedServerCheck) {
-            if (markedAt < seq) _votesNeedServerCheck.delete(id);
           }
           await get().checkReservationAutoApply(houseId);
         } catch (err) {
@@ -867,10 +856,7 @@ export const useParkingStore = create<ParkingStore>()(
               }),
             });
             // The screen can't tell this failed vote from the same vote saved
-            // meanwhile from another device, so check with the server. Until a
-            // load brings the server's votes back, auto-apply leaves this
-            // request alone: the screen may be missing a stored vote.
-            _votesNeedServerCheck.set(reservationId, _loadSeq);
+            // meanwhile from another device, so check with the server.
             void get()
               .load(houseId)
               .catch(() => undefined);
@@ -934,25 +920,50 @@ export const useParkingStore = create<ParkingStore>()(
           // cron, and upcoming ones whose votes already decide the outcome (e.g. a
           // vote cast before the "half is enough" rule, or a member who left).
           const pending = get().reservations.filter(
-            (r) =>
-              r.status === 'pending' && !_unsavedVotes.has(r.id) && !_votesNeedServerCheck.has(r.id)
+            (r) => r.status === 'pending' && !_unsavedVotes.has(r.id)
           );
           if (pending.length > 0) {
-            const { data: memberRows, error: membersError } = await supabase
-              .from('house_members')
-              .select('user_id')
-              .eq('house_id', houseId);
+            // Decide from the votes the server holds now, never from the screen:
+            // the screen can show a vote that is still saving, one that failed
+            // and was taken back, or miss one cast on another device.
+            const [
+              { data: memberRows, error: membersError },
+              { data: voteRows, error: votesError },
+            ] = await Promise.all([
+              supabase.from('house_members').select('user_id').eq('house_id', houseId),
+              supabase
+                .from('parking_reservation_votes')
+                .select('reservation_id, user_id, vote')
+                .in(
+                  'reservation_id',
+                  pending.map((r) => r.id)
+                ),
+            ]);
             const memberIds = ((memberRows ?? []) as { user_id: string }[]).map((m) => m.user_id);
+            if (votesError) {
+              captureError(votesError, { context: 'checkReservationAutoApply:votes', houseId });
+            }
+            const serverVotes = (
+              (voteRows ?? []) as { reservation_id: string; user_id: string; vote: string }[]
+            ).map((v) => ({
+              reservationId: v.reservation_id,
+              userId: v.user_id,
+              vote: v.vote as ParkingVoteChoice,
+            }));
 
-            for (const r of pending) {
+            // Without the server's votes nothing can be settled safely.
+            for (const r of votesError ? [] : pending) {
+              const votes: ParkingVote[] = serverVotes
+                .filter((v) => v.reservationId === r.id)
+                .map(({ userId, vote }) => ({ userId, vote }));
               const isDue = isReservationPastDue(r.date, r.startTime, now);
               // Without the member list we can't tell who still has to vote, so only
               // past-due reservations (which resolve on the cast votes) are safe.
               if (!isDue && membersError) continue;
               const voterIds = membersError
-                ? r.votes.map((v) => v.userId).filter((id) => id !== r.requestedBy)
+                ? votes.map((v) => v.userId).filter((id) => id !== r.requestedBy)
                 : memberIds.filter((id) => id !== r.requestedBy);
-              const tally = tallyParkingReservationVotes(r.votes, voterIds);
+              const tally = tallyParkingReservationVotes(votes, voterIds);
               if (!isDue && tally.status === 'pending') continue;
               const resolvedStatus: ParkingReservationStatus = isDue
                 ? tally.approveCount > tally.rejectCount
