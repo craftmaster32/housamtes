@@ -74,10 +74,18 @@ let _channelHouseId: string | null = null;
 // sequence number against this before committing state or (re)subscribing, so a
 // stale load can neither overwrite newer data nor recreate a channel after cleanup.
 let _loadSeq = 0;
-// Reservations with a vote shown on screen but not yet saved. The auto-apply
-// check skips them, so it never settles a request on a vote the server may
-// still refuse.
-const _unsavedVotes = new Set<string>();
+// Reservations with a vote shown on screen but not yet saved, with how many
+// saves are still running for each. The auto-apply check skips them, so it
+// never settles a request on a vote the server may still refuse.
+const _unsavedVotes = new Map<string, number>();
+function markVoteSaving(reservationId: string): void {
+  _unsavedVotes.set(reservationId, (_unsavedVotes.get(reservationId) ?? 0) + 1);
+}
+function markVoteSettled(reservationId: string): void {
+  const left = (_unsavedVotes.get(reservationId) ?? 1) - 1;
+  if (left > 0) _unsavedVotes.set(reservationId, left);
+  else _unsavedVotes.delete(reservationId);
+}
 
 export function tallyParkingReservationVotes(
   votes: ParkingVote[],
@@ -638,7 +646,7 @@ export const useParkingStore = create<ParkingStore>()(
           rollback = {
             previous: localReservation.votes.find((v) => v.userId === userId),
           };
-          _unsavedVotes.add(reservationId);
+          markVoteSaving(reservationId);
           set({
             reservations: get().reservations.map((r) => {
               if (r.id !== reservationId) return r;
@@ -659,11 +667,11 @@ export const useParkingStore = create<ParkingStore>()(
             )
             .then(
               (res) => {
-                _unsavedVotes.delete(reservationId);
+                markVoteSettled(reservationId);
                 return res;
               },
               (upsertErr: unknown) => {
-                _unsavedVotes.delete(reservationId);
+                markVoteSettled(reservationId);
                 throw upsertErr;
               }
             );

@@ -122,22 +122,29 @@ describe('loadInWaves', () => {
 
   it('frees the slot of a load that never answers, once, at its deadline', async () => {
     const stuck = Array.from({ length: SECOND_WAVE_CONCURRENCY }, () => deferred());
-    const later = jest.fn(() => Promise.resolve());
-    const extra = jest.fn(() => Promise.resolve());
-    const tasks = [...stuck.map((d) => jest.fn(() => d.promise)), later, extra];
+    const replacements = Array.from({ length: SECOND_WAVE_CONCURRENCY }, () => deferred());
+    const final = jest.fn(() => Promise.resolve());
+    const stuckTasks = stuck.map((d) => jest.fn(() => d.promise));
+    const replacementTasks = replacements.map((d) => jest.fn(() => d.promise));
 
-    loadInWaves(() => [], tasks);
+    loadInWaves(() => [], [...stuckTasks, ...replacementTasks, final]);
     await flush();
-    expect(later).not.toHaveBeenCalled();
+    replacementTasks.forEach((t) => expect(t).not.toHaveBeenCalled());
 
+    // The deadlines free the three stuck slots, so the replacements start.
     jest.advanceTimersByTime(SECOND_WAVE_TASK_TIMEOUT_MS);
     await flush();
-    expect(later).toHaveBeenCalledTimes(1);
-    expect(extra).toHaveBeenCalledTimes(1);
+    replacementTasks.forEach((t) => expect(t).toHaveBeenCalledTimes(1));
+    expect(final).not.toHaveBeenCalled();
 
-    // A late answer after the deadline starts nothing more.
+    // The stuck loads answering late must not free their slots a second time.
     stuck.forEach((d) => d.resolve());
     await flush();
-    tasks.forEach((t) => expect(t).toHaveBeenCalledTimes(1));
+    expect(final).not.toHaveBeenCalled();
+
+    // A replacement finishing frees one slot, and the last load starts once.
+    replacements[0].resolve();
+    await flush();
+    expect(final).toHaveBeenCalledTimes(1);
   });
 });

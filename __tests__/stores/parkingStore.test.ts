@@ -1135,12 +1135,10 @@ describe('parkingStore — voteOnReservation', () => {
     await Promise.resolve();
     // A reload brings in u2's vote while ours is still saving.
     useParkingStore.setState({
-      reservations: useParkingStore
-        .getState()
-        .reservations.map((r) => ({
-          ...r,
-          votes: [...r.votes, { userId: 'u2', vote: 'reject' as const }],
-        })),
+      reservations: useParkingStore.getState().reservations.map((r) => ({
+        ...r,
+        votes: [...r.votes, { userId: 'u2', vote: 'reject' as const }],
+      })),
     });
 
     release({ data: null, error: { message: 'offline' } });
@@ -1179,6 +1177,49 @@ describe('parkingStore — voteOnReservation', () => {
 
     release({ data: null, error: null });
     await voting.catch(() => undefined);
+  });
+
+  it('does not settle a request while a second overlapping vote save is still running', async () => {
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    let releaseFirst: (r: { data: null; error: null }) => void = () => {};
+    const firstUpsert = new Promise<{ data: null; error: null }>((r) => {
+      releaseFirst = r;
+    });
+    const secondUpsert = new Promise<{ data: null; error: null }>(() => {});
+    let call = 0;
+    mockFrom.mockImplementation(() => {
+      call += 1;
+      if (call === 1) return { upsert: (): Promise<unknown> => firstUpsert };
+      if (call === 2) return { upsert: (): Promise<unknown> => secondUpsert };
+      return ok([
+        { user_id: 'requester' },
+        { user_id: 'u1' },
+        { user_id: 'u2' },
+        { user_id: 'u3' },
+      ]);
+    });
+
+    const first = useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1');
+    const second = useParkingStore.getState().voteOnReservation('r1', 'reject', 'house-1');
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(call).toBe(2);
+
+    releaseFirst({ data: null, error: null });
+    await first.catch(() => undefined);
+    const callsBefore = mockFrom.mock.calls.length;
+
+    await useParkingStore.getState().checkReservationAutoApply('house-1');
+    expect(mockFrom.mock.calls.length).toBe(callsBefore);
+    void second;
   });
 
   it('keeps a saved vote when reading the tally fails', async () => {
