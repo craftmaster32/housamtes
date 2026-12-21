@@ -86,6 +86,18 @@ function markVoteSettled(reservationId: string): void {
   if (left > 0) _unsavedVotes.set(reservationId, left);
   else _unsavedVotes.delete(reservationId);
 }
+// Reservations whose votes on screen may be missing one the server stored,
+// after a failed vote was taken back off. Each maps to the load sequence at
+// that moment. The auto-apply check skips them until a load that started
+// later has put the server's votes on screen.
+const _votesNeedServerCheck = new Map<string, number>();
+
+// Exposed for tests so the module-level vote guards can be reset between
+// cases. Not used by the app.
+export function __resetParkingVoteGuards(): void {
+  _unsavedVotes.clear();
+  _votesNeedServerCheck.clear();
+}
 
 export function tallyParkingReservationVotes(
   votes: ParkingVote[],
@@ -360,6 +372,11 @@ export const useParkingStore = create<ParkingStore>()(
           // A newer load (or unsubscribe) superseded this one — drop its result.
           if (seq !== _loadSeq) return;
           set({ current, reservations, isLoading: false, error: null });
+          // These votes came from the server after the failed votes were taken
+          // back, so those requests can be settled again.
+          for (const [id, markedAt] of _votesNeedServerCheck) {
+            if (markedAt < seq) _votesNeedServerCheck.delete(id);
+          }
           await get().checkReservationAutoApply(houseId);
         } catch (err) {
           captureError(err, { store: 'parking', houseId });
@@ -816,19 +833,15 @@ export const useParkingStore = create<ParkingStore>()(
               }),
             });
             // The screen can't tell this failed vote from the same vote saved
-            // meanwhile from another device, so check with the server. Keep the
-            // guard until that check is back: until then the screen may be
-            // missing a stored vote, and auto-apply must not settle on it.
-            const releaseGuard = holdsGuard;
-            holdsGuard = false;
+            // meanwhile from another device, so check with the server. Until a
+            // load brings the server's votes back, auto-apply leaves this
+            // request alone: the screen may be missing a stored vote.
+            _votesNeedServerCheck.set(reservationId, _loadSeq);
             void get()
               .load(houseId)
-              .catch(() => undefined)
-              .finally(() => {
-                if (releaseGuard) markVoteSettled(reservationId);
-              });
+              .catch(() => undefined);
           }
-          // Nothing was put on screen: let the next vote start now.
+          // Let the next vote start only now that this one is off the screen.
           if (holdsGuard) markVoteSettled(reservationId);
           if (err instanceof Error) throw err;
           captureError(err, { context: 'vote-reservation', reservationId, houseId, userId });
@@ -887,7 +900,8 @@ export const useParkingStore = create<ParkingStore>()(
           // cron, and upcoming ones whose votes already decide the outcome (e.g. a
           // vote cast before the "half is enough" rule, or a member who left).
           const pending = get().reservations.filter(
-            (r) => r.status === 'pending' && !_unsavedVotes.has(r.id)
+            (r) =>
+              r.status === 'pending' && !_unsavedVotes.has(r.id) && !_votesNeedServerCheck.has(r.id)
           );
           if (pending.length > 0) {
             const { data: memberRows, error: membersError } = await supabase

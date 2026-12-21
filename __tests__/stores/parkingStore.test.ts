@@ -26,6 +26,7 @@ import {
   findBlockedReservation,
   findEndedReservation,
   useParkingStore,
+  __resetParkingVoteGuards,
   type ParkingReservation,
 } from '../../stores/parkingStore';
 import { ok, fail } from '../__helpers__/supabaseMock';
@@ -81,6 +82,7 @@ function futureDateStr(daysAhead: number): string {
 
 beforeEach(() => {
   useParkingStore.setState({ current: null, reservations: [], isLoading: false });
+  __resetParkingVoteGuards();
   jest.clearAllMocks();
   mockFrom.mockReset();
   mockRpc.mockReset();
@@ -1270,18 +1272,36 @@ describe('parkingStore — voteOnReservation', () => {
     }
   });
 
-  it('does not settle a request from a failed vote until the server check is back', async () => {
-    const realLoad = useParkingStore.getState().load;
-    let finishReload: () => void = () => {};
-    const reload = jest.fn(
-      () =>
-        new Promise<void>((r) => {
-          finishReload = r;
-        })
-    );
-    try {
+  describe('after a failed vote, until the server votes are back', () => {
+    const serverRow = {
+      id: 'r1',
+      requested_by: 'requester',
+      date: futureDateStr(7),
+      start_time: null,
+      end_time: null,
+      note: '',
+      status: 'pending',
+      created_at: '2026-12-21T08:00:00Z',
+      parking_reservation_votes: [{ user_id: 'u1', vote: 'approve' }],
+    };
+    const flush = async (): Promise<void> => {
+      for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+    };
+    // How many server calls one auto-apply pass makes right now.
+    const autoApplyCalls = async (): Promise<number> => {
+      const before = mockFrom.mock.calls.length;
+      await useParkingStore.getState().checkReservationAutoApply('house-1');
+      return mockFrom.mock.calls.length - before;
+    };
+    const failVote = async (): Promise<void> => {
+      await expect(
+        useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1')
+      ).rejects.toThrow('Could not save your vote');
+    };
+
+    beforeEach(() => {
+      useAuthStore.setState({ houseId: 'house-1' });
       useParkingStore.setState({
-        load: reload,
         reservations: [
           reservation({
             id: 'r1',
@@ -1291,29 +1311,58 @@ describe('parkingStore — voteOnReservation', () => {
           }),
         ],
       });
-      mockFrom.mockReturnValueOnce(fail('offline'));
-
-      await expect(
-        useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1')
-      ).rejects.toThrow('Could not save your vote');
-      expect(reload).toHaveBeenCalledWith('house-1');
-
-      // The vote is off the screen but the server check is not back yet: the
-      // screen may be missing a stored vote, so auto-apply leaves r1 alone.
       mockFrom.mockReturnValue(ok([{ user_id: 'requester' }, { user_id: 'u1' }]));
-      const callsBefore = mockFrom.mock.calls.length;
-      await useParkingStore.getState().checkReservationAutoApply('house-1');
-      expect(mockFrom.mock.calls.length).toBe(callsBefore);
+    });
 
-      // Once the check is back, r1 is looked at again.
-      finishReload();
-      for (let i = 0; i < 4; i++) await Promise.resolve();
-      await useParkingStore.getState().checkReservationAutoApply('house-1');
-      expect(mockFrom.mock.calls.length).toBeGreaterThan(callsBefore);
-    } finally {
-      finishReload();
-      useParkingStore.setState({ load: realLoad });
-    }
+    it('leaves the request alone when the server check fails', async () => {
+      mockFrom
+        .mockReturnValueOnce(fail('offline')) // the vote
+        .mockReturnValueOnce(fail('offline')) // the check: sessions
+        .mockReturnValueOnce(fail('offline')); // the check: reservations
+      await failVote();
+      await flush();
+
+      expect(await autoApplyCalls()).toBe(0);
+    });
+
+    it('leaves the request alone when the server check is dropped for a newer one', async () => {
+      let releaseSessions: (r: unknown) => void = () => {};
+      const sessionsQuery = new Promise((r) => {
+        releaseSessions = r;
+      });
+      // The check's first query, held open until released below.
+      const chain: Record<string, unknown> = {};
+      for (const step of ['select', 'eq', 'order']) chain[step] = (): unknown => chain;
+      chain.limit = (): Promise<unknown> => sessionsQuery;
+      const slowSessions = chain;
+      mockFrom
+        .mockReturnValueOnce(fail('offline')) // the vote
+        .mockReturnValueOnce(slowSessions)
+        .mockReturnValueOnce(ok([serverRow]));
+      await failVote();
+      // Leaving the screen drops the check before it shows anything.
+      useParkingStore.getState().unsubscribe();
+      releaseSessions({ data: [], error: null });
+      await flush();
+
+      expect(useParkingStore.getState().reservations[0].votes).toEqual([]);
+      expect(await autoApplyCalls()).toBe(0);
+    });
+
+    it('settles the request again once the server votes are on screen', async () => {
+      mockFrom
+        .mockReturnValueOnce(fail('offline')) // the vote
+        .mockReturnValueOnce(ok([])) // the check: sessions
+        .mockReturnValueOnce(ok([serverRow])); // the check: reservations
+      await failVote();
+      await flush();
+
+      expect(useParkingStore.getState().reservations[0].votes).toEqual([
+        { userId: 'u1', vote: 'approve' },
+      ]);
+      // The check's own auto-apply pass settles it from the server's votes.
+      expect(useParkingStore.getState().reservations[0].status).toBe('approved');
+    });
   });
 
   it('reloads from the server after a failed save, in case the same vote was saved elsewhere', async () => {
