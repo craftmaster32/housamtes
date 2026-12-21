@@ -26,9 +26,10 @@ import {
   findBlockedReservation,
   findEndedReservation,
   useParkingStore,
+  __resetParkingVoteGuards,
   type ParkingReservation,
 } from '../../stores/parkingStore';
-import { ok, fail } from '../__helpers__/supabaseMock';
+import { ok, fail, dbResult } from '../__helpers__/supabaseMock';
 import { useAuthStore } from '../../stores/authStore';
 
 // ── Module mocks ──────────────────────────────────────────────────────────────
@@ -81,6 +82,7 @@ function futureDateStr(daysAhead: number): string {
 
 beforeEach(() => {
   useParkingStore.setState({ current: null, reservations: [], isLoading: false });
+  __resetParkingVoteGuards();
   jest.clearAllMocks();
   mockFrom.mockReset();
   mockRpc.mockReset();
@@ -627,6 +629,7 @@ describe('parkingStore — checkReservationAutoApply', () => {
 
     mockFrom
       .mockReturnValueOnce(ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }])) // house_members
+      .mockReturnValueOnce(ok([{ reservation_id: 'r-pending', user_id: 'u1', vote: 'approve' }])) // server votes
       .mockReturnValueOnce(ok([{ id: 'r-pending' }])) // update to approved
       .mockReturnValueOnce(ok(null)) // active session check
       .mockReturnValueOnce(ok({ id: 'ps-new', occupant: 'requester', start_time: '00:00' })); // insert session
@@ -655,6 +658,7 @@ describe('parkingStore — checkReservationAutoApply', () => {
 
     mockFrom
       .mockReturnValueOnce(ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }])) // house_members
+      .mockReturnValueOnce(ok([{ reservation_id: 'r-pending', user_id: 'u1', vote: 'reject' }])) // server votes
       .mockReturnValueOnce(ok([{ id: 'r-pending' }])); // update to rejected
 
     await useParkingStore.getState().checkReservationAutoApply('house-1');
@@ -679,6 +683,7 @@ describe('parkingStore — checkReservationAutoApply', () => {
 
     mockFrom
       .mockReturnValueOnce(ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }])) // house_members
+      .mockReturnValueOnce(ok([{ reservation_id: 'r-upcoming', user_id: 'u1', vote: 'approve' }])) // server votes
       .mockReturnValueOnce(ok([{ id: 'r-upcoming' }])); // update to approved
 
     await useParkingStore.getState().checkReservationAutoApply('house-1');
@@ -700,14 +705,14 @@ describe('parkingStore — checkReservationAutoApply', () => {
       ],
     });
 
-    mockFrom.mockReturnValueOnce(
-      ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }])
-    ); // house_members
+    mockFrom
+      .mockReturnValueOnce(ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }])) // house_members
+      .mockReturnValueOnce(ok([])); // server votes
 
     await useParkingStore.getState().checkReservationAutoApply('house-1');
 
     expect(useParkingStore.getState().reservations[0].status).toBe('pending');
-    expect(mockFrom).toHaveBeenCalledTimes(1); // no status update
+    expect(mockFrom).toHaveBeenCalledTimes(2); // no status update
   });
 
   it('aborts auto-claim when server confirms an active session already exists', async () => {
@@ -1060,6 +1065,554 @@ describe('parkingStore — voteOnReservation', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('shows the vote at once, before the server answers', async () => {
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    let release: (r: { data: null; error: null }) => void = () => {};
+    const slowUpsert = new Promise<{ data: null; error: null }>((r) => {
+      release = r;
+    });
+    mockFrom
+      .mockReturnValueOnce({ upsert: (): Promise<unknown> => slowUpsert })
+      .mockReturnValueOnce(ok([{ user_id: 'u1', vote: 'approve' }]))
+      .mockReturnValueOnce(
+        ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }, { user_id: 'u3' }])
+      );
+
+    const voting = useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([
+      { userId: 'u1', vote: 'approve' },
+    ]);
+
+    release({ data: null, error: null });
+    await expect(voting).resolves.toBe('pending');
+  });
+
+  it('keeps a vote that is still saving when a load ran before the save landed', async () => {
+    useAuthStore.setState({ houseId: 'house-1' });
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    let release: (r: { data: null; error: null }) => void = () => {};
+    const slowUpsert = new Promise<{ data: null; error: null }>((r) => {
+      release = r;
+    });
+    mockFrom.mockReturnValue(ok([]));
+    mockFrom
+      .mockReturnValueOnce({ upsert: (): Promise<unknown> => slowUpsert })
+      .mockReturnValueOnce(ok([])) // the load: sessions
+      .mockReturnValueOnce(
+        ok([
+          {
+            id: 'r1',
+            requested_by: 'requester',
+            date: futureDateStr(7),
+            start_time: null,
+            end_time: null,
+            note: '',
+            status: 'pending',
+            created_at: '2026-12-21T08:00:00Z',
+            // The server has u2's vote but not yet ours.
+            parking_reservation_votes: [{ user_id: 'u2', vote: 'reject' }],
+          },
+        ])
+      );
+
+    const voting = useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1');
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    await useParkingStore.getState().load('house-1');
+
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([
+      { userId: 'u2', vote: 'reject' },
+      { userId: 'u1', vote: 'approve' },
+    ]);
+
+    mockFrom
+      .mockReturnValueOnce(
+        ok([
+          { user_id: 'u2', vote: 'reject' },
+          { user_id: 'u1', vote: 'approve' },
+        ])
+      )
+      .mockReturnValueOnce(
+        ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }, { user_id: 'u3' }])
+      );
+    release({ data: null, error: null });
+    await voting;
+  });
+
+  it('puts a saved vote back on screen if a load dropped it while it was saving', async () => {
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    let release: (r: { data: null; error: null }) => void = () => {};
+    const slowUpsert = new Promise<{ data: null; error: null }>((r) => {
+      release = r;
+    });
+    mockFrom
+      .mockReturnValueOnce({ upsert: (): Promise<unknown> => slowUpsert })
+      .mockReturnValueOnce(ok([{ user_id: 'u1', vote: 'approve' }]))
+      .mockReturnValueOnce(
+        ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }, { user_id: 'u3' }])
+      );
+
+    const voting = useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1');
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    // A load whose query ran before the save landed shows no vote from us.
+    useParkingStore.setState({
+      reservations: useParkingStore.getState().reservations.map((r) => ({ ...r, votes: [] })),
+    });
+
+    release({ data: null, error: null });
+    await expect(voting).resolves.toBe('pending');
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([
+      { userId: 'u1', vote: 'approve' },
+    ]);
+  });
+
+  it('keeps a saved vote when a load that started before the save lands after it', async () => {
+    useAuthStore.setState({ houseId: 'house-1' });
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    const serverRow = (votes: { user_id: string; vote: string }[]): Record<string, unknown> => ({
+      id: 'r1',
+      requested_by: 'requester',
+      date: futureDateStr(7),
+      start_time: null,
+      end_time: null,
+      note: '',
+      status: 'pending',
+      created_at: '2026-12-21T08:00:00Z',
+      parking_reservation_votes: votes,
+    });
+    let releaseUpsert: (r: { data: null; error: null }) => void = () => {};
+    const slowUpsert = new Promise<{ data: null; error: null }>((r) => {
+      releaseUpsert = r;
+    });
+    let releaseRows: (r: unknown) => void = () => {};
+    const slowRows = new Promise((r) => {
+      releaseRows = r;
+    });
+    const rowsChain: Record<string, unknown> = {};
+    for (const step of ['select', 'eq']) rowsChain[step] = (): unknown => rowsChain;
+    rowsChain.order = (): Promise<unknown> => slowRows;
+    mockFrom.mockReturnValue(ok([]));
+    mockFrom
+      .mockReturnValueOnce({ upsert: (): Promise<unknown> => slowUpsert })
+      .mockReturnValueOnce(ok([])) // the early load: sessions
+      .mockReturnValueOnce(rowsChain) // the early load: reservations, held open
+      .mockReturnValueOnce(ok([{ user_id: 'u1', vote: 'approve' }])) // the tally
+      .mockReturnValueOnce(
+        ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }, { user_id: 'u3' }])
+      );
+
+    const voting = useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1');
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    // This load reads the votes before the save lands...
+    const earlyLoad = useParkingStore.getState().load('house-1');
+    releaseUpsert({ data: null, error: null });
+    await expect(voting).resolves.toBe('pending');
+    // ...and shows its result only after the save landed.
+    releaseRows({ data: [serverRow([])], error: null });
+    await earlyLoad;
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([
+      { userId: 'u1', vote: 'approve' },
+    ]);
+
+    // A load that starts after the save goes by the server again.
+    mockFrom.mockReturnValueOnce(ok([])).mockReturnValueOnce(ok([serverRow([])]));
+    await useParkingStore.getState().load('house-1');
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([]);
+  });
+
+  it('takes the vote back off when it fails to save', async () => {
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    mockFrom.mockReturnValueOnce(fail('offline'));
+
+    await expect(
+      useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1')
+    ).rejects.toThrow('Could not save your vote');
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([]);
+  });
+
+  it('keeps a vote from another housemate that arrived while the failed save was pending', async () => {
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    let release: (r: { data: null; error: { message: string } }) => void = () => {};
+    const slowUpsert = new Promise<{ data: null; error: { message: string } }>((r) => {
+      release = r;
+    });
+    mockFrom.mockReturnValueOnce({ upsert: (): Promise<unknown> => slowUpsert });
+
+    const voting = useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1');
+    await Promise.resolve();
+    // A reload brings in u2's vote while ours is still saving.
+    useParkingStore.setState({
+      reservations: useParkingStore.getState().reservations.map((r) => ({
+        ...r,
+        votes: [...r.votes, { userId: 'u2', vote: 'reject' as const }],
+      })),
+    });
+
+    release({ data: null, error: { message: 'offline' } });
+    await expect(voting).rejects.toThrow('Could not save your vote');
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([
+      { userId: 'u2', vote: 'reject' },
+    ]);
+  });
+
+  it('does not settle a request on a vote that is still saving', async () => {
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    let release: (r: { data: null; error: null }) => void = () => {};
+    const slowUpsert = new Promise<{ data: null; error: null }>((r) => {
+      release = r;
+    });
+    mockFrom
+      .mockReturnValueOnce({ upsert: (): Promise<unknown> => slowUpsert })
+      .mockReturnValue(ok([{ user_id: 'requester' }, { user_id: 'u1' }]));
+
+    const voting = useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1');
+    await Promise.resolve();
+    const callsBefore = mockFrom.mock.calls.length;
+
+    await useParkingStore.getState().checkReservationAutoApply('house-1');
+    expect(mockFrom.mock.calls.length).toBe(callsBefore);
+    expect(useParkingStore.getState().reservations[0].status).toBe('pending');
+
+    release({ data: null, error: null });
+    await voting.catch(() => undefined);
+  });
+
+  it('refuses a second vote on a request while the first is still saving', async () => {
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    let releaseFirst: (r: { data: null; error: { message: string } }) => void = () => {};
+    const firstUpsert = new Promise<{ data: null; error: { message: string } }>((r) => {
+      releaseFirst = r;
+    });
+    mockFrom.mockReturnValueOnce({ upsert: (): Promise<unknown> => firstUpsert });
+
+    const first = useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1');
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+
+    await expect(
+      useParkingStore.getState().voteOnReservation('r1', 'reject', 'house-1')
+    ).rejects.toThrow('still saving');
+    // The refused second tap changed nothing on screen.
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([
+      { userId: 'u1', vote: 'approve' },
+    ]);
+
+    // The first save fails: nothing unsaved is left for auto-apply to use.
+    releaseFirst({ data: null, error: { message: 'offline' } });
+    await expect(first).rejects.toThrow('Could not save your vote');
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([]);
+  });
+
+  it('leaves no unsaved vote when a second tap lands as the first save fails', async () => {
+    const { supabase } = jest.requireMock('@lib/supabase') as {
+      supabase: { auth: { getSession: jest.Mock } };
+    };
+    const realLoad = useParkingStore.getState().load;
+    try {
+      useParkingStore.setState({
+        // Keep the server reload out of this test: it is about the local guard.
+        load: jest.fn(() => Promise.resolve()),
+        reservations: [
+          reservation({
+            id: 'r1',
+            requestedBy: 'requester',
+            status: 'pending',
+            date: futureDateStr(7),
+          }),
+        ],
+      });
+      let releaseFirst: (r: { data: null; error: { message: string } }) => void = () => {};
+      const firstUpsert = new Promise<{ data: null; error: { message: string } }>((r) => {
+        releaseFirst = r;
+      });
+      const session = { data: { session: { user: { id: 'u1' } } } };
+      let resumeSecond: (s: typeof session) => void = () => {};
+      // The second tap's sign-in check finishes the moment the first save
+      // settles, before the first call has taken its vote back off the screen.
+      supabase.auth.getSession
+        .mockImplementationOnce(() => Promise.resolve(session))
+        .mockImplementationOnce(
+          () =>
+            new Promise<typeof session>((r) => {
+              resumeSecond = r;
+            })
+        );
+      mockFrom
+        .mockReturnValueOnce({
+          upsert: (): Promise<unknown> => {
+            void firstUpsert.then(() => resumeSecond(session));
+            return firstUpsert;
+          },
+        })
+        .mockReturnValueOnce(fail('offline'));
+
+      const first = useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1');
+      const second = useParkingStore.getState().voteOnReservation('r1', 'reject', 'house-1');
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      releaseFirst({ data: null, error: { message: 'offline' } });
+
+      await expect(first).rejects.toThrow('Could not save your vote');
+      await expect(second).rejects.toThrow();
+      // Neither vote was saved, so none is left on screen for auto-apply to use.
+      expect(useParkingStore.getState().reservations[0].votes).toEqual([]);
+    } finally {
+      useParkingStore.setState({ load: realLoad });
+    }
+  });
+
+  describe('settling a request goes by the votes the server holds', () => {
+    const upcoming = (votes: ParkingReservation['votes']): void => {
+      useParkingStore.setState({
+        current: null,
+        reservations: [
+          reservation({
+            id: 'r1',
+            requestedBy: 'requester',
+            status: 'pending',
+            date: futureDateStr(7),
+            votes,
+          }),
+        ],
+      });
+    };
+    const twoVoters = ok([{ user_id: 'requester' }, { user_id: 'u1' }, { user_id: 'u2' }]);
+    const updateCalls = (): number =>
+      mockFrom.mock.calls.filter((c) => c[0] === 'parking_reservations').length;
+
+    it('settles from a vote the server holds that the screen is missing', async () => {
+      // e.g. this device's save failed and was taken back, but the same vote
+      // was saved from another device.
+      upcoming([]);
+      mockFrom
+        .mockReturnValueOnce(twoVoters)
+        .mockReturnValueOnce(ok([{ reservation_id: 'r1', user_id: 'u1', vote: 'approve' }]))
+        .mockReturnValueOnce(ok([{ id: 'r1' }]));
+
+      await useParkingStore.getState().checkReservationAutoApply('house-1');
+      expect(useParkingStore.getState().reservations[0].status).toBe('approved');
+    });
+
+    it('does not settle from votes on screen that the server no longer holds', async () => {
+      // The screen shows u1 and u2 approving (half of four: approved). On the
+      // server u1 changed to reject on another device, so the request is open.
+      upcoming([
+        { userId: 'u1', vote: 'approve' },
+        { userId: 'u2', vote: 'approve' },
+      ]);
+      mockFrom
+        .mockReturnValueOnce(
+          ok([
+            { user_id: 'requester' },
+            { user_id: 'u1' },
+            { user_id: 'u2' },
+            { user_id: 'u3' },
+            { user_id: 'u4' },
+          ])
+        )
+        .mockReturnValueOnce(
+          ok([
+            { reservation_id: 'r1', user_id: 'u1', vote: 'reject' },
+            { reservation_id: 'r1', user_id: 'u2', vote: 'approve' },
+          ])
+        )
+        .mockReturnValueOnce(ok([{ id: 'r1' }]));
+
+      await useParkingStore.getState().checkReservationAutoApply('house-1');
+      expect(useParkingStore.getState().reservations[0].status).toBe('pending');
+      expect(updateCalls()).toBe(0);
+    });
+
+    it('settles nothing when the server left some votes out of its answer', async () => {
+      upcoming([]);
+      // One vote came back, but the server counts 1500 for these requests.
+      const partPage = {
+        data: [{ reservation_id: 'r1', user_id: 'u1', vote: 'approve' }],
+        error: null,
+        count: 1500,
+      };
+      mockFrom.mockReturnValueOnce(twoVoters).mockReturnValueOnce(dbResult(partPage));
+
+      await useParkingStore.getState().checkReservationAutoApply('house-1');
+      expect(useParkingStore.getState().reservations[0].status).toBe('pending');
+      expect(updateCalls()).toBe(0);
+    });
+
+    it('settles nothing when the server votes cannot be read', async () => {
+      upcoming([{ userId: 'u1', vote: 'approve' }]);
+      mockFrom.mockReturnValueOnce(twoVoters).mockReturnValueOnce(fail('offline'));
+
+      await useParkingStore.getState().checkReservationAutoApply('house-1');
+      expect(useParkingStore.getState().reservations[0].status).toBe('pending');
+      expect(updateCalls()).toBe(0);
+    });
+  });
+
+  it('reloads from the server after a failed save, in case the same vote was saved elsewhere', async () => {
+    const realLoad = useParkingStore.getState().load;
+    const reload = jest.fn(() => Promise.resolve());
+    try {
+      useParkingStore.setState({
+        load: reload,
+        reservations: [
+          reservation({
+            id: 'r1',
+            requestedBy: 'requester',
+            status: 'pending',
+            date: futureDateStr(7),
+          }),
+        ],
+      });
+      mockFrom.mockReturnValueOnce(fail('offline'));
+
+      await expect(
+        useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1')
+      ).rejects.toThrow('Could not save your vote');
+      expect(reload).toHaveBeenCalledWith('house-1');
+    } finally {
+      useParkingStore.setState({ load: realLoad });
+    }
+  });
+
+  it('brings back the same vote saved from another device after this save fails', async () => {
+    useAuthStore.setState({ houseId: 'house-1' });
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    mockFrom.mockReturnValue(ok([])); // anything else the reload asks for
+    mockFrom
+      // This device's save fails...
+      .mockReturnValueOnce(fail('offline'))
+      // ...and the reload finds the same vote, saved meanwhile from another device.
+      .mockReturnValueOnce(ok([]))
+      .mockReturnValueOnce(
+        ok([
+          {
+            id: 'r1',
+            requested_by: 'requester',
+            date: futureDateStr(7),
+            start_time: null,
+            end_time: null,
+            note: '',
+            status: 'pending',
+            created_at: '2026-12-21T08:00:00Z',
+            parking_reservation_votes: [{ user_id: 'u1', vote: 'approve' }],
+          },
+        ])
+      );
+
+    await expect(
+      useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1')
+    ).rejects.toThrow('Could not save your vote');
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([
+      { userId: 'u1', vote: 'approve' },
+    ]);
+  });
+
+  it('keeps a saved vote when reading the tally fails', async () => {
+    useParkingStore.setState({
+      reservations: [
+        reservation({
+          id: 'r1',
+          requestedBy: 'requester',
+          status: 'pending',
+          date: futureDateStr(7),
+        }),
+      ],
+    });
+    mockFrom
+      .mockReturnValueOnce(ok())
+      .mockReturnValueOnce(fail('timeout'))
+      .mockReturnValueOnce(ok([{ user_id: 'requester' }, { user_id: 'u1' }]));
+
+    await expect(
+      useParkingStore.getState().voteOnReservation('r1', 'approve', 'house-1')
+    ).rejects.toThrow('Could not read vote tally');
+    expect(useParkingStore.getState().reservations[0].votes).toEqual([
+      { userId: 'u1', vote: 'approve' },
+    ]);
   });
 });
 

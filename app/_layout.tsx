@@ -412,7 +412,8 @@ export default function RootLayout(): React.JSX.Element | null {
   useEffect(() => {
     if (!houseId) return;
     // Wave 1: what the home and grocery screens show first.
-    // Wave 2: everything else, once wave 1 is in.
+    // Wave 2: everything else, once wave 1 is in, a few at a time.
+    const userId = user?.id;
     const cancelWaves = loadInWaves(
       () => [
         loadHousemates(houseId),
@@ -421,20 +422,22 @@ export default function RootLayout(): React.JSX.Element | null {
         loadParking(houseId),
         loadTasks(houseId),
       ],
-      () => {
-        loadRecurringBills(houseId);
-        loadSettlementPayments(houseId);
-        loadAppliances(houseId);
-        loadEvents(houseId);
-        loadAnnouncements(houseId);
-        loadMaintenance(houseId);
-        loadVoting(houseId);
-        loadCondition(houseId);
-        if (user?.id) {
-          loadNotificationPrefs(user.id, houseId);
-          registerWebPush(user.id, houseId);
-        }
-      }
+      [
+        (): unknown => loadRecurringBills(houseId),
+        (): unknown => loadSettlementPayments(houseId),
+        (): unknown => loadAppliances(houseId),
+        (): unknown => loadEvents(houseId),
+        (): unknown => loadAnnouncements(houseId),
+        (): unknown => loadMaintenance(houseId),
+        (): unknown => loadVoting(houseId),
+        (): unknown => loadCondition(houseId),
+        ...(userId
+          ? [
+              (): unknown => loadNotificationPrefs(userId, houseId),
+              (): unknown => registerWebPush(userId, houseId),
+            ]
+          : []),
+      ]
     );
     return (): void => {
       cancelWaves();
@@ -501,16 +504,16 @@ export default function RootLayout(): React.JSX.Element | null {
             loadParking(houseId),
             loadTasks(houseId),
           ],
-          () => {
-            loadRecurringBills(houseId);
-            loadSettlementPayments(houseId);
-            loadAppliances(houseId);
-            loadEvents(houseId);
-            loadAnnouncements(houseId);
-            loadMaintenance(houseId);
-            loadVoting(houseId);
-            loadCondition(houseId);
-          }
+          [
+            (): unknown => loadRecurringBills(houseId),
+            (): unknown => loadSettlementPayments(houseId),
+            (): unknown => loadAppliances(houseId),
+            (): unknown => loadEvents(houseId),
+            (): unknown => loadAnnouncements(houseId),
+            (): unknown => loadMaintenance(houseId),
+            (): unknown => loadVoting(houseId),
+            (): unknown => loadCondition(houseId),
+          ]
         );
       } else if (backgroundedAt.current === null) {
         // Left the foreground ('background' or 'inactive') — stamp when.

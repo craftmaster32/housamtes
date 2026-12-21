@@ -74,6 +74,37 @@ let _channelHouseId: string | null = null;
 // sequence number against this before committing state or (re)subscribing, so a
 // stale load can neither overwrite newer data nor recreate a channel after cleanup.
 let _loadSeq = 0;
+// Reservations with a vote shown on screen but not yet saved, with how many
+// saves are still running for each. The auto-apply check skips them, so it
+// never settles a request on a vote the server may still refuse.
+const _unsavedVotes = new Map<string, number>();
+// Most rows the server returns for one read (Supabase's default page size).
+const MAX_ROWS_PER_READ = 1000;
+// This person's latest vote on each reservation, kept from the tap until a
+// load that started after the save landed. A load whose query may have run
+// before the save landed keeps it on screen, so it doesn't vanish. savedAt is
+// the load sequence when the save landed; unset while it is still saving.
+const _savingVoteValues = new Map<string, { vote: ParkingVote; savedAt?: number }>();
+// Put this person's vote on a reservation's vote list, replacing any earlier one.
+function withVote(votes: ParkingVote[], mine: ParkingVote): ParkingVote[] {
+  const others = votes.filter((v) => v.userId !== mine.userId);
+  return [...others, mine];
+}
+function markVoteSaving(reservationId: string): void {
+  _unsavedVotes.set(reservationId, (_unsavedVotes.get(reservationId) ?? 0) + 1);
+}
+function markVoteSettled(reservationId: string): void {
+  const left = (_unsavedVotes.get(reservationId) ?? 1) - 1;
+  if (left > 0) _unsavedVotes.set(reservationId, left);
+  else _unsavedVotes.delete(reservationId);
+}
+
+// Exposed for tests so the module-level vote guards can be reset between
+// cases. Not used by the app.
+export function __resetParkingVoteGuards(): void {
+  _unsavedVotes.clear();
+  _savingVoteValues.clear();
+}
 
 export function tallyParkingReservationVotes(
   votes: ParkingVote[],
@@ -331,7 +362,7 @@ export const useParkingStore = create<ParkingStore>()(
           const current: ParkingSession | null = sessionRow
             ? { id: sessionRow.id, occupant: sessionRow.occupant, startTime: sessionRow.start_time }
             : null;
-          const reservations: ParkingReservation[] = (reservRes.data ?? []).map((r) => ({
+          const loaded: ParkingReservation[] = (reservRes.data ?? []).map((r) => ({
             id: r.id,
             requestedBy: r.requested_by,
             date: r.date,
@@ -345,9 +376,21 @@ export const useParkingStore = create<ParkingStore>()(
             ),
             autoClaimed: r.auto_claimed === true,
           }));
+          // A vote this load may have missed stays on screen: it is still saving,
+          // or it landed after this load started. Everyone else's votes come
+          // from the server.
+          const reservations = loaded.map((r) => {
+            const mine = _savingVoteValues.get(r.id);
+            const mayBeMissing = mine && (mine.savedAt === undefined || mine.savedAt >= seq);
+            return mine && mayBeMissing ? { ...r, votes: withVote(r.votes, mine.vote) } : r;
+          });
           // A newer load (or unsubscribe) superseded this one — drop its result.
           if (seq !== _loadSeq) return;
           set({ current, reservations, isLoading: false, error: null });
+          // This load started after these saves landed, so it has them.
+          for (const [id, mine] of _savingVoteValues) {
+            if (mine.savedAt !== undefined && mine.savedAt < seq) _savingVoteValues.delete(id);
+          }
           await get().checkReservationAutoApply(houseId);
         } catch (err) {
           captureError(err, { store: 'parking', houseId });
@@ -609,6 +652,12 @@ export const useParkingStore = create<ParkingStore>()(
         houseId
       ): Promise<ParkingReservationStatus> => {
         let userId = '';
+        // This person's vote before the tap, kept until the new vote is saved.
+        let rollback: { previous: ParkingReservation['votes'][number] | undefined } | null = null;
+        // True while this call holds the one-save-at-a-time guard. It is let go
+        // only once the vote is saved or, if it failed, taken back off screen,
+        // so no other vote can start in between and keep the unsaved one.
+        let holdsGuard = false;
         try {
           const { data: sessionData } = await supabase.auth.getSession();
           userId = sessionData.session?.user.id ?? '';
@@ -627,6 +676,32 @@ export const useParkingStore = create<ParkingStore>()(
           if (alreadyVoted && isVoteChangeLocked(localReservation.date, localReservation.startTime))
             throw new Error('Your vote is locked in — the deadline is approaching');
 
+          // Show the vote at once: on a slow server the round trips below take
+          // seconds, and the button looked like it did nothing until they ended.
+          // One vote save per request at a time, from any screen: a second tap
+          // while the first is still saving could otherwise be rolled back onto
+          // a vote the server never stored.
+          if (_unsavedVotes.has(reservationId))
+            throw new Error('Your last vote is still saving. Please wait a moment.');
+
+          rollback = {
+            previous: localReservation.votes.find((v) => v.userId === userId),
+          };
+          markVoteSaving(reservationId);
+          _savingVoteValues.set(reservationId, { vote: { userId, vote } });
+          holdsGuard = true;
+          set({
+            reservations: get().reservations.map((r) => {
+              if (r.id !== reservationId) return r;
+              const existing = r.votes.findIndex((v) => v.userId === userId);
+              const updatedVotes =
+                existing >= 0
+                  ? r.votes.map((v, i) => (i === existing ? { userId, vote } : v))
+                  : [...r.votes, { userId, vote }];
+              return { ...r, votes: updatedVotes };
+            }),
+          });
+
           const { error: voteError } = await supabase
             .from('parking_reservation_votes')
             .upsert(
@@ -637,21 +712,36 @@ export const useParkingStore = create<ParkingStore>()(
             captureError(voteError, { context: 'vote-reservation', reservationId });
             throw new Error('Could not save your vote. Please try again.');
           }
+          // Saved: a later failure (reading the tally) must not take it back off.
+          rollback = null;
+          // Saved. Loads that started before now may still miss it.
+          _savingVoteValues.set(reservationId, { vote: { userId, vote }, savedAt: _loadSeq });
+          markVoteSettled(reservationId);
+          // A load that ran before the save landed may have dropped it from
+          // the screen: put it back.
+          set({
+            reservations: get().reservations.map((r) =>
+              r.id === reservationId ? { ...r, votes: withVote(r.votes, { userId, vote }) } : r
+            ),
+          });
+          holdsGuard = false;
 
-          const { data: allVotes, error: selectError } = await supabase
-            .from('parking_reservation_votes')
-            .select('user_id, vote')
-            .eq('reservation_id', reservationId);
+          // The tally and the authoritative member list (don't trust
+          // caller-supplied IDs) don't depend on each other: read both at once.
+          const [
+            { data: allVotes, error: selectError },
+            { data: memberRows, error: membersError },
+          ] = await Promise.all([
+            supabase
+              .from('parking_reservation_votes')
+              .select('user_id, vote')
+              .eq('reservation_id', reservationId),
+            supabase.from('house_members').select('user_id').eq('house_id', houseId),
+          ]);
           if (selectError) {
             captureError(selectError, { context: 'vote-tally', reservationId });
             throw new Error('Could not read vote tally. Please try again.');
           }
-
-          // Fetch authoritative member list from DB — don't trust caller-supplied IDs
-          const { data: memberRows, error: membersError } = await supabase
-            .from('house_members')
-            .select('user_id')
-            .eq('house_id', houseId);
           if (membersError) {
             captureError(membersError, { context: 'vote-members', houseId });
             throw new Error('Could not read house members. Please try again.');
@@ -741,21 +831,40 @@ export const useParkingStore = create<ParkingStore>()(
             );
           }
 
-          // Optimistic local update while realtime syncs
-          set({
-            reservations: get().reservations.map((r) => {
-              if (r.id !== reservationId) return r;
-              const existing = r.votes.findIndex((v) => v.userId === userId);
-              const updatedVotes =
-                existing >= 0
-                  ? r.votes.map((v, i) => (i === existing ? { userId, vote } : v))
-                  : [...r.votes, { userId, vote }];
-              return { ...r, votes: updatedVotes, status: statusWasUpdated ? newStatus : r.status };
-            }),
-          });
+          // The vote is already shown; add the new status while realtime syncs.
+          if (statusWasUpdated) {
+            set({
+              reservations: get().reservations.map((r) =>
+                r.id === reservationId ? { ...r, status: newStatus } : r
+              ),
+            });
+          }
 
           return statusWasUpdated ? newStatus : 'pending';
         } catch (err) {
+          if (holdsGuard) _savingVoteValues.delete(reservationId);
+          // The vote didn't save: put back only this person's vote as it was
+          // before the tap. Other housemates' votes that arrived meanwhile stay,
+          // and a newer vote of theirs that replaced this one is left alone.
+          if (rollback) {
+            const { previous } = rollback;
+            set({
+              reservations: get().reservations.map((r) => {
+                if (r.id !== reservationId) return r;
+                const mine = r.votes.find((v) => v.userId === userId);
+                if (!mine || mine.vote !== vote) return r;
+                const others = r.votes.filter((v) => v.userId !== userId);
+                return { ...r, votes: previous ? [...others, previous] : others };
+              }),
+            });
+            // The screen can't tell this failed vote from the same vote saved
+            // meanwhile from another device, so check with the server.
+            void get()
+              .load(houseId)
+              .catch(() => undefined);
+          }
+          // Let the next vote start only now that this one is off the screen.
+          if (holdsGuard) markVoteSettled(reservationId);
           if (err instanceof Error) throw err;
           captureError(err, { context: 'vote-reservation', reservationId, houseId, userId });
           throw new Error('Could not save your vote. Please try again.');
@@ -812,23 +921,58 @@ export const useParkingStore = create<ParkingStore>()(
           // Resolve pending reservations: past-due ones by the same logic as the
           // cron, and upcoming ones whose votes already decide the outcome (e.g. a
           // vote cast before the "half is enough" rule, or a member who left).
-          const pending = get().reservations.filter((r) => r.status === 'pending');
+          const pending = get().reservations.filter(
+            (r) => r.status === 'pending' && !_unsavedVotes.has(r.id)
+          );
           if (pending.length > 0) {
-            const { data: memberRows, error: membersError } = await supabase
-              .from('house_members')
-              .select('user_id')
-              .eq('house_id', houseId);
+            // Decide from the votes the server holds now, never from the screen:
+            // the screen can show a vote that is still saving, one that failed
+            // and was taken back, or miss one cast on another device.
+            const [
+              { data: memberRows, error: membersError },
+              { data: voteRows, error: votesError, count: voteCount },
+            ] = await Promise.all([
+              supabase.from('house_members').select('user_id').eq('house_id', houseId),
+              supabase
+                .from('parking_reservation_votes')
+                .select('reservation_id, user_id, vote', { count: 'exact' })
+                .in(
+                  'reservation_id',
+                  pending.map((r) => r.id)
+                ),
+            ]);
             const memberIds = ((memberRows ?? []) as { user_id: string }[]).map((m) => m.user_id);
+            if (votesError) {
+              captureError(votesError, { context: 'checkReservationAutoApply:votes', houseId });
+            }
+            // The server returns at most one page of rows. If some votes were
+            // left out, settling could count too few of them, so settle nothing.
+            const gotRows = (voteRows ?? []).length;
+            const votesComplete =
+              voteCount === null || voteCount === undefined
+                ? gotRows < MAX_ROWS_PER_READ
+                : gotRows >= voteCount;
+            const serverVotes = (
+              (voteRows ?? []) as { reservation_id: string; user_id: string; vote: string }[]
+            ).map((v) => ({
+              reservationId: v.reservation_id,
+              userId: v.user_id,
+              vote: v.vote as ParkingVoteChoice,
+            }));
 
-            for (const r of pending) {
+            // Without the server's votes nothing can be settled safely.
+            for (const r of votesError || !votesComplete ? [] : pending) {
+              const votes: ParkingVote[] = serverVotes
+                .filter((v) => v.reservationId === r.id)
+                .map(({ userId, vote }) => ({ userId, vote }));
               const isDue = isReservationPastDue(r.date, r.startTime, now);
               // Without the member list we can't tell who still has to vote, so only
               // past-due reservations (which resolve on the cast votes) are safe.
               if (!isDue && membersError) continue;
               const voterIds = membersError
-                ? r.votes.map((v) => v.userId).filter((id) => id !== r.requestedBy)
+                ? votes.map((v) => v.userId).filter((id) => id !== r.requestedBy)
                 : memberIds.filter((id) => id !== r.requestedBy);
-              const tally = tallyParkingReservationVotes(r.votes, voterIds);
+              const tally = tallyParkingReservationVotes(votes, voterIds);
               if (!isDue && tally.status === 'pending') continue;
               const resolvedStatus: ParkingReservationStatus = isDue
                 ? tally.approveCount > tally.rejectCount
