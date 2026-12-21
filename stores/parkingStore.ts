@@ -78,6 +78,14 @@ let _loadSeq = 0;
 // saves are still running for each. The auto-apply check skips them, so it
 // never settles a request on a vote the server may still refuse.
 const _unsavedVotes = new Map<string, number>();
+// The vote shown on screen for each reservation while it is saving. A load
+// whose query ran before the save landed keeps it, so it doesn't vanish.
+const _savingVoteValues = new Map<string, ParkingVote>();
+// Put this person's vote on a reservation's vote list, replacing any earlier one.
+function withVote(votes: ParkingVote[], mine: ParkingVote): ParkingVote[] {
+  const others = votes.filter((v) => v.userId !== mine.userId);
+  return [...others, mine];
+}
 function markVoteSaving(reservationId: string): void {
   _unsavedVotes.set(reservationId, (_unsavedVotes.get(reservationId) ?? 0) + 1);
 }
@@ -96,6 +104,7 @@ const _votesNeedServerCheck = new Map<string, number>();
 // cases. Not used by the app.
 export function __resetParkingVoteGuards(): void {
   _unsavedVotes.clear();
+  _savingVoteValues.clear();
   _votesNeedServerCheck.clear();
 }
 
@@ -355,7 +364,7 @@ export const useParkingStore = create<ParkingStore>()(
           const current: ParkingSession | null = sessionRow
             ? { id: sessionRow.id, occupant: sessionRow.occupant, startTime: sessionRow.start_time }
             : null;
-          const reservations: ParkingReservation[] = (reservRes.data ?? []).map((r) => ({
+          const loaded: ParkingReservation[] = (reservRes.data ?? []).map((r) => ({
             id: r.id,
             requestedBy: r.requested_by,
             date: r.date,
@@ -369,6 +378,12 @@ export const useParkingStore = create<ParkingStore>()(
             ),
             autoClaimed: r.auto_claimed === true,
           }));
+          // A vote still saving stays on screen: this query may have run
+          // before the save landed. Everyone else's votes come from the server.
+          const reservations = loaded.map((r) => {
+            const saving = _savingVoteValues.get(r.id);
+            return saving ? { ...r, votes: withVote(r.votes, saving) } : r;
+          });
           // A newer load (or unsubscribe) superseded this one — drop its result.
           if (seq !== _loadSeq) return;
           set({ current, reservations, isLoading: false, error: null });
@@ -674,6 +689,7 @@ export const useParkingStore = create<ParkingStore>()(
             previous: localReservation.votes.find((v) => v.userId === userId),
           };
           markVoteSaving(reservationId);
+          _savingVoteValues.set(reservationId, { userId, vote });
           holdsGuard = true;
           set({
             reservations: get().reservations.map((r) => {
@@ -699,7 +715,15 @@ export const useParkingStore = create<ParkingStore>()(
           }
           // Saved: a later failure (reading the tally) must not take it back off.
           rollback = null;
+          _savingVoteValues.delete(reservationId);
           markVoteSettled(reservationId);
+          // A load that ran before the save landed may have dropped it from
+          // the screen: put it back.
+          set({
+            reservations: get().reservations.map((r) =>
+              r.id === reservationId ? { ...r, votes: withVote(r.votes, { userId, vote }) } : r
+            ),
+          });
           holdsGuard = false;
 
           // The tally and the authoritative member list (don't trust
@@ -818,6 +842,7 @@ export const useParkingStore = create<ParkingStore>()(
 
           return statusWasUpdated ? newStatus : 'pending';
         } catch (err) {
+          if (holdsGuard) _savingVoteValues.delete(reservationId);
           // The vote didn't save: put back only this person's vote as it was
           // before the tap. Other housemates' votes that arrived meanwhile stay,
           // and a newer vote of theirs that replaced this one is left alone.
