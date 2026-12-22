@@ -6,6 +6,7 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { fetchPushDevices, sendPush, type PushDevice } from '../_shared/push.ts';
+import { dayBefore, slotMinutesFrom } from '../_shared/parkingSlots.ts';
 
 interface NotificationPrefRow {
   user_id: string;
@@ -18,6 +19,7 @@ interface MemberRow {
 
 interface ReservationRow {
   requested_by: string;
+  date: string;
   start_time: string | null;
   end_time: string | null;
 }
@@ -27,14 +29,6 @@ function json(body: unknown, status = 200): Response {
     status,
     headers: { 'Content-Type': 'application/json' },
   });
-}
-
-function toMinutes(time: string): number {
-  const parts = time.split(':');
-  if (parts.length < 2) return 0;
-  const h = parseInt(parts[0], 10);
-  const m = parseInt(parts[1], 10);
-  return (isNaN(h) ? 0 : h) * 60 + (isNaN(m) ? 0 : m);
 }
 
 function todayInTimezone(tz: string): { dateStr: string; nowMinutes: number } {
@@ -55,7 +49,9 @@ function todayInTimezone(tz: string): { dateStr: string; nowMinutes: number } {
       .map((p) => [p.type, p.value])
   );
   const dateStr = `${parts['year']}-${parts['month']}-${parts['day']}`;
-  const nowMinutes = parseInt(parts['hour'] ?? '0', 10) * 60 + parseInt(parts['minute'] ?? '0', 10);
+  // Some runtimes write midnight as hour 24, which would read as the day's end.
+  const hours = parseInt(parts['hour'] ?? '0', 10) % 24;
+  const nowMinutes = hours * 60 + parseInt(parts['minute'] ?? '0', 10);
   return { dateStr, nowMinutes };
 }
 
@@ -185,15 +181,15 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
     const { data: reservations } = await supabase
       .from('parking_reservations')
-      .select('requested_by, start_time, end_time')
+      .select('requested_by, date, start_time, end_time')
       .eq('house_id', houseId)
       .eq('status', 'approved')
-      .eq('date', dateStr);
+      // Yesterday too: an overnight slot may still be running this morning.
+      .in('date', [dayBefore(dateStr), dateStr]);
 
     const blocked = ((reservations ?? []) as ReservationRow[]).find((r) => {
       if (r.requested_by === userId) return false;
-      const start = r.start_time ? toMinutes(r.start_time) : 0;
-      const end = r.end_time ? toMinutes(r.end_time) : 24 * 60;
+      const { start, end } = slotMinutesFrom(r, dateStr);
       return nowMinutes >= start && nowMinutes < end;
     });
 

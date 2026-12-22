@@ -6,7 +6,8 @@ import { font } from '@constants/typography';
 import { useHeadingFont } from '@hooks/useHeadingFont';
 import { useLanguageStore } from '@stores/languageStore';
 import { useParkingStore } from '@stores/parkingStore';
-import { byStartTime, parseDateParts, toDateString, todayString } from '@utils/parkingDates';
+import { byDayThenStart, parseDateParts, toDateString, todayString } from '@utils/parkingDates';
+import { slotCoversDay } from '@utils/parkingSlots';
 import { mf, ms } from '@utils/responsive';
 import { PRESS_DELAY } from './pressDelay';
 import { statusDotColor } from './reservationStatus';
@@ -37,8 +38,8 @@ export function DayTiles({ onDayPress }: DayTilesProps): React.JSX.Element {
       const dateStr = toDateString(new Date(y, m - 1, d + i));
       const { dayNum, weekdayShort, weekdayFull, monthAbbr } = parseDateParts(dateStr, language);
       const dots = reservations
-        .filter((r) => r.date === dateStr)
-        .sort(byStartTime)
+        .filter((r) => slotCoversDay(r, dateStr))
+        .sort(byDayThenStart)
         .slice(0, 3);
       return { dateStr, dayNum, weekdayShort, weekdayFull, monthAbbr, isToday: i === 0, dots };
     });

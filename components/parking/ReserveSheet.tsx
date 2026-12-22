@@ -11,7 +11,7 @@ import { useHandFont } from '@hooks/useHandFont';
 import { useReserveForm } from '@hooks/useReserveForm';
 import { useLanguageStore } from '@stores/languageStore';
 import type { ParkingReservation, ParkingSession } from '@stores/parkingStore';
-import { parseDateParts } from '@utils/parkingDates';
+import { addDays, parseDateParts } from '@utils/parkingDates';
 import { mf, ms } from '@utils/responsive';
 import { LineField } from './LineField';
 import { TimePickerModal } from './TimePickerModal';
@@ -100,6 +100,7 @@ export function ReserveSheet({
 
   const { dayNum, monthShort, weekdayFull } = parseDateParts(date, language);
   const dateLabel = `${weekdayFull}, ${dayNum} ${monthShort}`;
+  const endDay = parseDateParts(addDays(date, 1), language);
   const overlay = c === darkColors ? 'rgba(0,0,0,0.6)' : 'rgba(34,32,29,0.42)';
   const disabled = saving || !!dateConflict;
 
@@ -165,6 +166,14 @@ export function ReserveSheet({
                   />
                 </View>
               </View>
+
+              {form.endsNextDay && (
+                <Text style={[styles.nextDay, { color: c.textSecondary }]}>
+                  {t('parking.ends_next_day', {
+                    day: `${endDay.weekdayFull}, ${endDay.dayNum} ${endDay.monthShort}`,
+                  })}
+                </Text>
+              )}
 
               <UnderlineInput
                 label={t('parking.note_label')}
@@ -257,6 +266,7 @@ const styles = StyleSheet.create({
     elevation: 1,
   },
   stickyText: { fontSize: mf(19), lineHeight: mf(22) },
+  nextDay: { fontSize: mf(14), ...font.medium },
   error: { fontSize: mf(14), ...font.medium },
   foot: { flexDirection: 'row', alignItems: 'center', gap: ms(18) },
   cancel: { minHeight: 44, justifyContent: 'center', paddingHorizontal: ms(6) },

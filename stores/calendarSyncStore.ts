@@ -62,7 +62,9 @@ function buildDates(
     const endDate = endTime
       ? ((): Date => {
           const [eh, em] = endTime.split(':').map(Number);
-          return new Date(year, month - 1, day, eh, em, 0);
+          // An end earlier than the start is an overnight slot: it ends the next day.
+          const endDay = eh * 60 + em < sh * 60 + sm ? day + 1 : day;
+          return new Date(year, month - 1, endDay, eh, em, 0);
         })()
       : new Date(startDate.getTime() + 60 * 60 * 1000);
     return { startDate, endDate, allDay: false };

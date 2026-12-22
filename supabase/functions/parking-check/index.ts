@@ -11,6 +11,7 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { fetchPushDevices, sendPush } from '../_shared/push.ts';
+import { slotMinutesFrom, toMinutes } from '../_shared/parkingSlots.ts';
 
 // Returns the current moment expressed in the given IANA timezone so we can
 // compare against local-time start_time strings stored in the DB.
@@ -31,7 +32,8 @@ function getLocalContext(tz: string): { nowMins: number; today: string; tomorrow
       .filter((p) => p.type !== 'literal')
       .map((p) => [p.type, p.value])
   );
-  const hours = parseInt(parts['hour'] ?? '0', 10);
+  // Some runtimes write midnight as hour 24, which would read as the day's end.
+  const hours = parseInt(parts['hour'] ?? '0', 10) % 24;
   const minutes = parseInt(parts['minute'] ?? '0', 10);
   const today = `${parts['year']}-${parts['month']}-${parts['day']}`;
   const dtfDate = new Intl.DateTimeFormat('en-CA', {
@@ -114,11 +116,6 @@ function earlyDecision(
 
 // How long before a reservation starts the parked housemate is asked to move.
 const ADVANCE_WARNING_MINUTES = 120;
-
-function toMinutes(time: string): number {
-  const [h, m] = time.split(':').map(Number);
-  return h * 60 + (m ?? 0);
-}
 
 async function sendToUser(
   supabase: ReturnType<typeof createClient>,
@@ -393,18 +390,13 @@ Deno.serve(async (_req: Request): Promise<Response> => {
       // the holder parking again, and stays.
       if (session) {
         const parked = session;
-        const minsSinceEnd = (r: Reservation): number => {
-          const dayGap = Math.round((Date.parse(today) - Date.parse(r.date)) / 86_400_000);
-          const slotEndMins = r.end_time ? toMinutes(r.end_time) : 24 * 60;
-          return dayGap * 24 * 60 + nowMins - slotEndMins;
-        };
+        const minsSinceEnd = (r: Reservation): number => nowMins - slotMinutesFrom(r, today).end;
         const holderSlots = houseReservations.filter(
           (r) => r.status === 'approved' && r.requested_by === parked.occupant && r.date <= today
         );
-        const hasRunningSlot = holderSlots.some((r) => {
-          const startMins = r.start_time ? toMinutes(r.start_time) : 0;
-          return r.date === today && nowMins >= startMins && minsSinceEnd(r) < 0;
-        });
+        const hasRunningSlot = holderSlots.some(
+          (r) => nowMins >= slotMinutesFrom(r, today).start && minsSinceEnd(r) < 0
+        );
         const ended = hasRunningSlot
           ? undefined
           : holderSlots.find((r) => {
@@ -658,14 +650,12 @@ Deno.serve(async (_req: Request): Promise<Response> => {
 
         if (r.status !== 'approved') continue;
 
-        // ── Approved reservations only from here — today, or tomorrow for the
-        //    advance warning of an early-morning slot ──────────────────────────
-        if (r.date !== today && r.date !== tomorrow) continue;
-
-        const startMins = r.start_time ? toMinutes(r.start_time) : 0;
-        const endMins = r.end_time ? toMinutes(r.end_time) : 24 * 60;
-        const minsUntilStart =
-          r.date === today ? startMins - nowMins : 24 * 60 - nowMins + startMins;
+        // ── Approved reservations only from here — still running (including last
+        //    night's overnight slot), later today, or tomorrow for the advance
+        //    warning of an early-morning slot ───────────────────────────────────
+        const { start: startMins, end: endMins } = slotMinutesFrom(r, today);
+        if (r.date > tomorrow || endMins <= nowMins) continue;
+        const minsUntilStart = startMins - nowMins;
 
         // ── #4: ~2-hour advance warning to the current occupant ──────────────────
         // Checked on every run inside the window, so someone who parks after the
@@ -700,7 +690,6 @@ Deno.serve(async (_req: Request): Promise<Response> => {
           if (sentOccupant4) updates.push({ id: r.id, patch: { advance_warning_sent: true } });
         }
 
-        if (r.date !== today) continue;
         const slotRunning = nowMins >= startMins && nowMins < endMins;
 
         // ── #5: Slot running → the spot becomes the holder's ─────────────────────
@@ -744,8 +733,7 @@ Deno.serve(async (_req: Request): Promise<Response> => {
           !r.spot_taken_notified &&
           session &&
           session.occupant !== r.requested_by &&
-          nowMins >= startMins &&
-          nowMins < endMins
+          slotRunning
         ) {
           const occupantName = names.get(session.occupant) ?? 'Someone';
           const sentOccupant3 = await sendToUser(
@@ -772,9 +760,22 @@ Deno.serve(async (_req: Request): Promise<Response> => {
       }
 
       // ── #7: Back-to-back approved reservations on today's local date ───────────
-      const todayApproved = houseReservations
-        .filter((r) => r.status === 'approved' && r.date === today && r.start_time && r.end_time)
-        .sort((a, b) => toMinutes(a.start_time!) - toMinutes(b.start_time!));
+      // Slots starting today, last night's overnight slot, and — when tonight's
+      // slot runs overnight — tomorrow's, so its follower is told before bedtime.
+      const timedApproved = houseReservations.filter(
+        (r) => r.status === 'approved' && r.start_time && r.end_time
+      );
+      const isOvernight = (r: Reservation): boolean =>
+        toMinutes(r.end_time!) < toMinutes(r.start_time!);
+      const tonightRunsOver = timedApproved.some((r) => r.date === today && isOvernight(r));
+      const todayApproved = timedApproved
+        .filter(
+          (r) =>
+            r.date === today ||
+            (r.date < today && slotMinutesFrom(r, today).end > 0) ||
+            (r.date === tomorrow && tonightRunsOver)
+        )
+        .sort((a, b) => slotMinutesFrom(a, today).start - slotMinutesFrom(b, today).start);
 
       if (todayApproved.length >= 2) {
         const todayIds = todayApproved.map((r) => r.id);
@@ -793,11 +794,12 @@ Deno.serve(async (_req: Request): Promise<Response> => {
         for (let i = 0; i < todayApproved.length - 1; i++) {
           const a = todayApproved[i];
           const b = todayApproved[i + 1];
+          if (a.date === tomorrow) break; // tomorrow's own pairs wait until tomorrow
           const pairKey = `${a.id}:${b.id}`;
           if (notifiedPairs.has(pairKey) || (a.back_to_back_notified && b.back_to_back_notified))
             continue;
 
-          const gap = toMinutes(b.start_time!) - toMinutes(a.end_time!);
+          const gap = slotMinutesFrom(b, today).start - slotMinutesFrom(a, today).end;
           if (gap < 0 || gap > 120) continue;
 
           const aName = names.get(a.requested_by) ?? 'A housemate';

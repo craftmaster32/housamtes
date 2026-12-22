@@ -513,6 +513,57 @@ describe('parkingStore — addReservation', () => {
 // 5. checkReservationAutoApply
 // ─────────────────────────────────────────────────────────────────────────────
 
+describe('overnight reservations', () => {
+  const overnight = reservation({
+    requestedBy: 'ido',
+    status: 'approved',
+    date: '2026-04-20',
+    startTime: '22:00',
+    endTime: '08:00',
+  });
+
+  it.each([
+    ['the same evening', '2026-04-20', '21:00', '23:00'],
+    ['the next morning', '2026-04-21', '07:00', '09:00'],
+    ['all of the next day', '2026-04-21', undefined, undefined],
+  ])('clashes with a request for %s', (_label, date, start, end) => {
+    expect(isDateConflict(date, start, end, [overnight]).conflict).not.toBeNull();
+  });
+
+  it('blocks a new overnight request that runs into the next morning', () => {
+    const morning = reservation({
+      status: 'approved',
+      date: '2026-04-21',
+      startTime: '07:00',
+      endTime: '09:00',
+    });
+    expect(isDateConflict('2026-04-20', '22:00', '08:00', [morning]).conflict).toMatch(/Overlaps/);
+    expect(isDateConflict('2026-04-20', '22:00', '06:30', [morning])).toEqual({
+      conflict: null,
+      warning: expect.stringContaining('30 min'),
+    });
+  });
+
+  it('allows the next day once the overnight slot is over', () => {
+    expect(isDateConflict('2026-04-21', '10:00', '12:00', [overnight])).toEqual({
+      conflict: null,
+      warning: null,
+    });
+    expect(isDateConflict('2026-04-20', '09:00', '12:00', [overnight]).conflict).toBeNull();
+  });
+
+  it('still holds the spot the next morning, and frees it after the end time', () => {
+    const at = (d: number, h: number): Date => new Date(2026, 3, d, h, 0);
+    const other = { id: 's', occupant: 'lior', startTime: at(20, 12).toISOString() };
+    const holder = { id: 's', occupant: 'ido', startTime: at(20, 22).toISOString() };
+
+    expect(findBlockedReservation(other, [overnight], at(21, 7))).toBe(overnight);
+    expect(findBlockedReservation(other, [overnight], at(21, 8))).toBeNull();
+    expect(findEndedReservation(holder, [overnight], at(21, 7))).toBeNull();
+    expect(findEndedReservation(holder, [overnight], at(21, 8))).toBe(overnight);
+  });
+});
+
 describe('findEndedReservation', () => {
   const now = new Date(2026, 9, 31, 19, 30);
   const parkedAt = (d: number, h: number): string => new Date(2026, 9, d, h, 0).toISOString();

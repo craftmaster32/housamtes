@@ -84,7 +84,7 @@ export function ReservationLine({
   const handleDatePress = useCallback(() => onDatePress(item.date), [onDatePress, item.date]);
 
   const { dayNum, monthAbbr, weekdayFull, weekdayShort } = parseDateParts(item.date, language);
-  const timeText = timeRange(item);
+  const timeText = timeRange(item, t('parking.next_day'));
   const who = isOwn ? t('parking.you') : resolveName(item.requestedBy, housemates);
 
   const line = (
