@@ -11,7 +11,7 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { fetchPushDevices, sendPush } from '../_shared/push.ts';
-import { slotMinutesFrom, toMinutes } from '../_shared/parkingSlots.ts';
+import { addDays, slotMinutesFrom, toMinutes } from '../_shared/parkingSlots.ts';
 
 // Returns the current moment expressed in the given IANA timezone so we can
 // compare against local-time start_time strings stored in the DB.
@@ -36,14 +36,7 @@ function getLocalContext(tz: string): { nowMins: number; today: string; tomorrow
   const hours = parseInt(parts['hour'] ?? '0', 10) % 24;
   const minutes = parseInt(parts['minute'] ?? '0', 10);
   const today = `${parts['year']}-${parts['month']}-${parts['day']}`;
-  const dtfDate = new Intl.DateTimeFormat('en-CA', {
-    timeZone: tz,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  });
-  const tomorrow = dtfDate.format(new Date(now.getTime() + 86_400_000));
-  return { nowMins: hours * 60 + minutes, today, tomorrow };
+  return { nowMins: hours * 60 + minutes, today, tomorrow: addDays(today, 1) };
 }
 
 function utcDateStr(offsetMs: number): string {

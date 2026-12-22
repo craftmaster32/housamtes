@@ -6,7 +6,7 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { fetchPushDevices, sendPush, type PushDevice } from '../_shared/push.ts';
-import { dayBefore, slotMinutesFrom } from '../_shared/parkingSlots.ts';
+import { addDays, slotMinutesFrom } from '../_shared/parkingSlots.ts';
 
 interface NotificationPrefRow {
   user_id: string;
@@ -185,7 +185,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       .eq('house_id', houseId)
       .eq('status', 'approved')
       // Yesterday too: an overnight slot may still be running this morning.
-      .in('date', [dayBefore(dateStr), dateStr]);
+      .in('date', [addDays(dateStr, -1), dateStr]);
 
     const blocked = ((reservations ?? []) as ReservationRow[]).find((r) => {
       if (r.requested_by === userId) return false;

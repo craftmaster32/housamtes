@@ -168,7 +168,7 @@ export function ReserveSheet({
               </View>
 
               {form.endsNextDay && (
-                <Text style={[styles.nextDay, { color: c.textSecondary }]}>
+                <Text selectable style={[styles.nextDay, { color: c.textSecondary }]}>
                   {t('parking.ends_next_day', {
                     day: `${endDay.weekdayFull}, ${endDay.dayNum} ${endDay.monthShort}`,
                   })}

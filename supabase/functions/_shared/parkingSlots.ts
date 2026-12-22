@@ -25,7 +25,8 @@ export function slotMinutesFrom(r: SlotRow, today: string): { start: number; end
   return { start: offset + start, end: offset + end };
 }
 
-// The YYYY-MM-DD before this one.
-export function dayBefore(date: string): string {
-  return new Date(Date.parse(date) - 86_400_000).toISOString().slice(0, 10);
+// The YYYY-MM-DD this many calendar days later (or earlier). Works on the date
+// alone, so a clock change can't make it skip a day.
+export function addDays(date: string, days: number): string {
+  return new Date(Date.parse(date) + days * 86_400_000).toISOString().slice(0, 10);
 }

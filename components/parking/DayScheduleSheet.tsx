@@ -72,13 +72,18 @@ export function DayScheduleSheet({
                     r.requestedBy === currentUserId
                       ? t('parking.you')
                       : resolveName(r.requestedBy, housemates);
+                  // Last night's overnight slot: only its end falls on this day.
+                  const time =
+                    r.date < date && r.endTime
+                      ? t('parking.blocked_until', { time: r.endTime })
+                      : timeRange(r, t('parking.next_day'));
                   return (
                     <View key={r.id}>
                       {i > 0 && <DashedRule color={c.receiptRule} />}
                       <View style={styles.row}>
                         <View style={styles.rowInfo}>
                           <Text style={[styles.time, { color: c.receiptInk }]}>
-                            {timeRange(r, t('parking.next_day')) ?? t('parking.all_day')}
+                            {time ?? t('parking.all_day')}
                           </Text>
                           <Text style={[styles.name, { color: c.receiptMuted }]}>
                             {who}
