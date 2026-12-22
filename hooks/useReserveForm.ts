@@ -11,6 +11,7 @@ import {
 } from '@stores/parkingStore';
 import { resolveName } from '@utils/housemates';
 import { todayString } from '@utils/parkingDates';
+import { isOvernight } from '@utils/parkingSlots';
 
 interface ReserveFormOptions {
   myId: string;
@@ -26,6 +27,8 @@ export interface ReserveForm {
   date: string;
   startTime: string;
   endTime: string;
+  /** The end time is earlier than the start, so the slot ends the next day. */
+  endsNextDay: boolean;
   note: string;
   saving: boolean;
   error: string;
@@ -118,8 +121,8 @@ export function useReserveForm({
       setError(t('parking.error_both_times'));
       return;
     }
-    if (startTime && endTime && endTime <= startTime) {
-      setError(t('parking.error_end_before_start'));
+    if (startTime && endTime === startTime) {
+      setError(t('parking.error_same_times'));
       return;
     }
     setSaving(true);
@@ -171,6 +174,7 @@ export function useReserveForm({
     date,
     startTime,
     endTime,
+    endsNextDay: isOvernight(startTime, endTime),
     note,
     saving,
     error,

@@ -1,4 +1,5 @@
 import type { ParkingReservation } from '@stores/parkingStore';
+import { isOvernight } from '@utils/parkingSlots';
 
 /** "08:40" from an ISO timestamp, in the user's locale. */
 export function formatTime(iso: string, locale: string): string {
@@ -45,6 +46,12 @@ export function todayString(): string {
   return toDateString(new Date());
 }
 
+/** The YYYY-MM-DD this many days after (or before) another. */
+export function addDays(dateStr: string, days: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return toDateString(new Date(y, m - 1, d + days));
+}
+
 export interface DateParts {
   dayNum: string;
   monthAbbr: string;
@@ -75,8 +82,20 @@ export function byStartTime(a: ParkingReservation, b: ParkingReservation): numbe
   return a.startTime.localeCompare(b.startTime);
 }
 
-/** "09:00 – 13:00", "09:00", or null when the reservation is all day. */
-export function timeRange(r: Pick<ParkingReservation, 'startTime' | 'endTime'>): string | null {
+/** By date, then `byStartTime` — last night's overnight slot comes first. */
+export function byDayThenStart(a: ParkingReservation, b: ParkingReservation): number {
+  return a.date.localeCompare(b.date) || byStartTime(a, b);
+}
+
+/**
+ * "09:00 – 13:00", "09:00", or null when the reservation is all day. An
+ * overnight one ends with the given label: "22:00 – 08:00 (next day)".
+ */
+export function timeRange(
+  r: Pick<ParkingReservation, 'startTime' | 'endTime'>,
+  nextDayLabel: string
+): string | null {
   if (!r.startTime) return null;
-  return `${r.startTime}${r.endTime ? ` – ${r.endTime}` : ''}`;
+  const nextDay = isOvernight(r.startTime, r.endTime) ? ` (${nextDayLabel})` : '';
+  return `${r.startTime}${r.endTime ? ` – ${r.endTime}` : ''}${nextDay}`;
 }

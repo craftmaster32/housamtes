@@ -61,9 +61,12 @@ describe('parkingDates', () => {
   });
 
   it('shows a time range, a start only, or nothing for all day', () => {
-    expect(timeRange({ startTime: '09:00', endTime: '13:00' })).toBe('09:00 – 13:00');
-    expect(timeRange({ startTime: '09:00' })).toBe('09:00');
-    expect(timeRange({})).toBeNull();
+    expect(timeRange({ startTime: '09:00', endTime: '13:00' }, 'next day')).toBe('09:00 – 13:00');
+    expect(timeRange({ startTime: '09:00' }, 'next day')).toBe('09:00');
+    expect(timeRange({}, 'next day')).toBeNull();
+    expect(timeRange({ startTime: '22:00', endTime: '08:00' }, 'next day')).toBe(
+      '22:00 – 08:00 (next day)'
+    );
   });
 
   it('sorts timed reservations by start and puts all-day ones last', () => {

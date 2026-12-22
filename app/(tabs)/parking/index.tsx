@@ -42,6 +42,7 @@ import {
 } from '@stores/parkingStore';
 import { resolveName } from '@utils/housemates';
 import { formatSince, todayString } from '@utils/parkingDates';
+import { isPastSlot } from '@utils/parkingSlots';
 import { mf, ms } from '@utils/responsive';
 
 // ── List item union type ───────────────────────────────────────────────────────
@@ -115,16 +116,20 @@ function ParkingScreen(): React.JSX.Element {
           : t('parking.took_spot_since', { name: occupantName, time: since.time })
         : t('parking.took_spot_all_day', { name: occupantName });
 
-  // Split into upcoming (date >= today) and history (date < today)
+  // Split into upcoming and history. An overnight slot stays upcoming through
+  // the day it ends on.
   // Plain const so the value refreshes each render — same-day string equality
   // prevents the downstream memos from re-running, but a midnight transition
   // will produce a new string and correctly re-categorize reservations.
   const today = todayString();
   const upcoming = useMemo(
-    () => reservations.filter((r) => r.date >= today),
+    () => reservations.filter((r) => !isPastSlot(r, today)),
     [reservations, today]
   );
-  const history = useMemo(() => reservations.filter((r) => r.date < today), [reservations, today]);
+  const history = useMemo(
+    () => reservations.filter((r) => isPastSlot(r, today)),
+    [reservations, today]
+  );
   const listData = useMemo(
     (): FlatItem[] => [
       ...upcoming.map((r) => ({ _k: 'res' as const, res: r, isHistory: false })),

@@ -4,6 +4,16 @@ import { supabase } from '@lib/supabase';
 import { notifyHousemates } from '@lib/notifyHousemates';
 import { captureError } from '@lib/errorTracking';
 import { useAuthStore } from '@stores/authStore';
+import {
+  DAY_MINUTES,
+  daysBetween,
+  isPastSlot,
+  isSlotRunning,
+  slotCoversDay,
+  slotEndsAt,
+  slotMinutes,
+  toMinutes,
+} from '@utils/parkingSlots';
 
 export type ParkingVoteChoice = 'approve' | 'reject';
 export type ParkingReservationStatus = 'pending' | 'approved' | 'rejected';
@@ -158,11 +168,6 @@ export function tallyParkingReservationVotes(
   };
 }
 
-function toMinutes(time: string): number {
-  const [h, m] = time.split(':').map(Number);
-  return h * 60 + (m ?? 0);
-}
-
 // Mirrors the parking-check cron's due-time check (#6a/#6b): a pending
 // reservation is "due" once its date/start-time has arrived. `offsetMinutes`
 // shifts the due time earlier — used by isVoteChangeLocked to close vote
@@ -203,25 +208,11 @@ export function findBlockedReservation(
   now: Date = new Date()
 ): ParkingReservation | null {
   if (!current) return null;
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  const nowMinutes = now.getHours() * 60 + now.getMinutes();
   return (
-    reservations.find((r) => {
-      if (r.status !== 'approved' || r.date !== today) return false;
-      if (r.requestedBy === current.occupant) return false;
-      const start = r.startTime ? toMinutes(r.startTime) : 0;
-      const end = r.endTime ? toMinutes(r.endTime) : 24 * 60;
-      return nowMinutes >= start && nowMinutes < end;
-    }) ?? null
+    reservations.find(
+      (r) => r.status === 'approved' && r.requestedBy !== current.occupant && isSlotRunning(r, now)
+    ) ?? null
   );
-}
-
-// The moment a reservation's slot ends, in device-local time: its end time on
-// its date, or the following midnight for an open-ended / all-day slot.
-function reservationEndsAt(r: ParkingReservation): Date {
-  const [y, m, d] = r.date.split('-').map(Number);
-  const endMinutes = r.endTime ? toMinutes(r.endTime) : 24 * 60;
-  return new Date(y, m - 1, d, 0, endMinutes);
 }
 
 // The holder's car is still marked in the spot after their reserved slot ended,
@@ -237,21 +228,14 @@ export function findEndedReservation(
   if (Number.isNaN(parkedAt)) return null;
   // Back-to-back bookings: while another of the holder's slots is running,
   // the spot stays theirs.
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  const nowMinutes = now.getHours() * 60 + now.getMinutes();
-  const hasRunningSlot = reservations.some((r) => {
-    if (r.status !== 'approved' || r.requestedBy !== current.occupant || r.date !== today) {
-      return false;
-    }
-    const start = r.startTime ? toMinutes(r.startTime) : 0;
-    const end = r.endTime ? toMinutes(r.endTime) : 24 * 60;
-    return nowMinutes >= start && nowMinutes < end;
-  });
+  const hasRunningSlot = reservations.some(
+    (r) => r.status === 'approved' && r.requestedBy === current.occupant && isSlotRunning(r, now)
+  );
   if (hasRunningSlot) return null;
   return (
     reservations.find((r) => {
       if (r.status !== 'approved' || r.requestedBy !== current.occupant) return false;
-      const endsAt = reservationEndsAt(r).getTime();
+      const endsAt = slotEndsAt(r).getTime();
       return endsAt <= now.getTime() && parkedAt < endsAt;
     }) ?? null
   );
@@ -269,15 +253,27 @@ export function isDateConflict(
   reservations: ParkingReservation[],
   resolveName?: (id: string) => string
 ): ConflictResult {
-  const sameDay = reservations.filter(
-    (r) => r.date === date && (r.status === 'approved' || r.status === 'pending')
-  );
-  if (sameDay.length === 0) return { conflict: null, warning: null };
+  // Only one of the two times is set — the form is mid-entry; don't block.
+  if (Boolean(startTime) !== Boolean(endTime)) return { conflict: null, warning: null };
+
+  const wanted = slotMinutes({ startTime, endTime });
 
   let smallestGap = Infinity;
   let gapWarning: string | null = null;
 
-  for (const r of sameDay) {
+  for (const r of reservations) {
+    if (r.status !== 'approved' && r.status !== 'pending') continue;
+    // An overnight slot reaches into the next day, so neighbours count too.
+    const dayOffset = daysBetween(date, r.date);
+    if (Math.abs(dayOffset) > 1) continue;
+    const slot = slotMinutes(r);
+    const exStart = slot.start + dayOffset * DAY_MINUTES;
+    const exEnd = slot.end + dayOffset * DAY_MINUTES;
+    const overlaps = wanted.start < exEnd && wanted.end > exStart;
+    const bothTimed = Boolean(startTime && endTime && r.startTime && r.endTime);
+    // An all-day slot on another day only matters when the two really overlap.
+    if (dayOffset !== 0 && !bothTimed && !overlaps) continue;
+
     const name = resolveName ? resolveName(r.requestedBy) : r.requestedBy;
     const label = r.status === 'approved' ? 'reserved' : 'pending';
 
@@ -286,21 +282,16 @@ export function isDateConflict(
       return { conflict: `${name} already has the spot ${label} on this day`, warning: null };
     }
 
-    if (startTime && endTime && r.startTime && r.endTime) {
+    if (bothTimed) {
       // Both fully timed → overlap / gap logic
-      const newStart = toMinutes(startTime);
-      const newEnd = toMinutes(endTime);
-      const exStart = toMinutes(r.startTime);
-      const exEnd = toMinutes(r.endTime);
-
-      if (newStart < exEnd && newEnd > exStart) {
+      if (overlaps) {
         return {
           conflict: `Overlaps with ${name}'s ${label} slot (${r.startTime}–${r.endTime})`,
           warning: null,
         };
       }
 
-      const gap = newStart >= exEnd ? newStart - exEnd : exStart - newEnd;
+      const gap = wanted.start >= exEnd ? wanted.start - exEnd : exStart - wanted.end;
       if (gap < smallestGap) {
         smallestGap = gap;
         if (gap <= 15) {
@@ -310,10 +301,6 @@ export function isDateConflict(
         }
       }
     } else {
-      // Exactly one of startTime/endTime is set — user is mid-entry; don't block.
-      if (Boolean(startTime) !== Boolean(endTime)) {
-        return { conflict: null, warning: null };
-      }
       // All-day candidate vs timed existing, or timed candidate vs all-day existing → hard conflict.
       return {
         conflict: `${name} has the spot ${label} on this day — exact times may overlap.`,
@@ -469,19 +456,9 @@ export const useParkingStore = create<ParkingStore>()(
 
         // Block if another housemate has an approved reservation covering right now
         const now = new Date();
-        const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-        const nowMinutes = now.getHours() * 60 + now.getMinutes();
-        const conflictingReservation = get().reservations.find((r) => {
-          if (r.status !== 'approved' || r.date !== todayStr || r.requestedBy === userId)
-            return false;
-          const start = r.startTime
-            ? parseInt(r.startTime.split(':')[0], 10) * 60 + parseInt(r.startTime.split(':')[1], 10)
-            : 0;
-          const end = r.endTime
-            ? parseInt(r.endTime.split(':')[0], 10) * 60 + parseInt(r.endTime.split(':')[1], 10)
-            : 24 * 60;
-          return nowMinutes >= start && nowMinutes < end;
-        });
+        const conflictingReservation = get().reservations.find(
+          (r) => r.status === 'approved' && r.requestedBy !== userId && isSlotRunning(r, now)
+        );
         if (conflictingReservation) {
           throw new Error('The spot is reserved by a housemate right now');
         }
@@ -636,7 +613,7 @@ export const useParkingStore = create<ParkingStore>()(
           if (reservation && current && current.occupant === reservation.requestedBy) {
             const today = new Date();
             const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-            if (reservation.date === todayStr) {
+            if (slotCoversDay(reservation, todayStr)) {
               await get().release(houseId);
             }
           }
@@ -877,7 +854,7 @@ export const useParkingStore = create<ParkingStore>()(
           if (!reservation) throw new Error('Reservation not found');
           const now = new Date();
           const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-          if (reservation.date >= todayStr)
+          if (!isPastSlot(reservation, todayStr))
             throw new Error('Cannot clear a future or current reservation');
 
           const { error } = await supabase.from('parking_reservations').delete().eq('id', id);
@@ -898,7 +875,7 @@ export const useParkingStore = create<ParkingStore>()(
           const { reservations } = get();
           const now = new Date();
           const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-          const historyIds = reservations.filter((r) => r.date < todayStr).map((r) => r.id);
+          const historyIds = reservations.filter((r) => isPastSlot(r, todayStr)).map((r) => r.id);
           if (historyIds.length === 0) return;
           const { error } = await supabase
             .from('parking_reservations')
@@ -906,7 +883,7 @@ export const useParkingStore = create<ParkingStore>()(
             .eq('house_id', houseId)
             .in('id', historyIds);
           if (error) throw error;
-          set({ reservations: get().reservations.filter((r) => r.date >= todayStr) });
+          set({ reservations: get().reservations.filter((r) => !isPastSlot(r, todayStr)) });
         } catch (err) {
           captureError(err, { context: 'clear-all-history', houseId, userId });
           throw new Error('Could not clear history. Please try again.');
@@ -915,8 +892,6 @@ export const useParkingStore = create<ParkingStore>()(
       checkReservationAutoApply: async (houseId: string): Promise<void> => {
         try {
           const now = new Date();
-          const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-          const nowMinutes = now.getHours() * 60 + now.getMinutes();
 
           // Resolve pending reservations: past-due ones by the same logic as the
           // cron, and upcoming ones whose votes already decide the outcome (e.g. a
@@ -1027,12 +1002,9 @@ export const useParkingStore = create<ParkingStore>()(
 
           const { current, reservations } = get();
 
-          const dueReservation = reservations.find((r) => {
-            if (r.status !== 'approved' || r.date !== todayStr) return false;
-            const startMinutes = r.startTime ? toMinutes(r.startTime) : 0;
-            const endMinutes = r.endTime ? toMinutes(r.endTime) : 24 * 60;
-            return nowMinutes >= startMinutes && nowMinutes < endMinutes;
-          });
+          const dueReservation = reservations.find(
+            (r) => r.status === 'approved' && isSlotRunning(r, now)
+          );
           // The spot is handed to the holder only once per reservation — if they
           // leave early and free it, it is not grabbed back for them.
           if (!dueReservation || dueReservation.autoClaimed) return;

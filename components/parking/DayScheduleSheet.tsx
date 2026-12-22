@@ -10,7 +10,8 @@ import { useHousematesStore } from '@stores/housematesStore';
 import { useLanguageStore } from '@stores/languageStore';
 import { useParkingStore } from '@stores/parkingStore';
 import { resolveName } from '@utils/housemates';
-import { byStartTime, parseDateParts, timeRange } from '@utils/parkingDates';
+import { byDayThenStart, parseDateParts, timeRange } from '@utils/parkingDates';
+import { slotCoversDay } from '@utils/parkingSlots';
 import { mf, ms } from '@utils/responsive';
 import { reservationStatus } from './reservationStatus';
 
@@ -35,7 +36,7 @@ export function DayScheduleSheet({
   const allReservations = useParkingStore((s) => s.reservations);
 
   const dayReservations = useMemo(
-    () => (date ? allReservations.filter((r) => r.date === date).sort(byStartTime) : []),
+    () => (date ? allReservations.filter((r) => slotCoversDay(r, date)).sort(byDayThenStart) : []),
     [allReservations, date]
   );
 
@@ -77,7 +78,7 @@ export function DayScheduleSheet({
                       <View style={styles.row}>
                         <View style={styles.rowInfo}>
                           <Text style={[styles.time, { color: c.receiptInk }]}>
-                            {timeRange(r) ?? t('parking.all_day')}
+                            {timeRange(r, t('parking.next_day')) ?? t('parking.all_day')}
                           </Text>
                           <Text style={[styles.name, { color: c.receiptMuted }]}>
                             {who}
