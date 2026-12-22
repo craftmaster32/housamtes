@@ -1770,6 +1770,26 @@ describe('tallyParkingReservationVotes', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('parkingStore — cancelReservation', () => {
+  describe('the morning an overnight slot ended', () => {
+    beforeEach(() => jest.useFakeTimers({ now: new Date(2026, 3, 21, 11, 0) }));
+    afterEach(() => jest.useRealTimers());
+
+    it.each([
+      ['keeps a car parked again after the slot ended', new Date(2026, 3, 21, 10, 0), true],
+      ['frees a car still there from the slot', new Date(2026, 3, 20, 22, 0), false],
+    ])('%s', async (_label, parkedAt, stays) => {
+      useParkingStore.setState({
+        current: { id: 'ps1', occupant: 'Alice', startTime: parkedAt.toISOString() },
+        reservations: [reservation({ status: 'approved', startTime: '22:00', endTime: '08:00' })],
+      });
+      mockFrom.mockReturnValueOnce(ok(null)).mockReturnValueOnce(ok([{ id: 'ps1' }]));
+
+      await useParkingStore.getState().cancelReservation('r1', 'house-1');
+
+      expect(useParkingStore.getState().current !== null).toBe(stays);
+    });
+  });
+
   it('removes reservation from state on success', async () => {
     useParkingStore.setState({ reservations: [reservation({ id: 'r1' })], current: null });
     mockFrom.mockReturnValue(ok());

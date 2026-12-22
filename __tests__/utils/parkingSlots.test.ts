@@ -5,7 +5,7 @@ import {
   slotCoversDay,
   slotEndsAt,
 } from '@utils/parkingSlots';
-import { dayBefore, slotMinutesFrom } from '../../supabase/functions/_shared/parkingSlots';
+import { addDays, slotMinutesFrom } from '../../supabase/functions/_shared/parkingSlots';
 
 const overnight = { date: '2026-12-31', startTime: '22:00', endTime: '08:00' };
 const daytime = { date: '2026-12-31', startTime: '09:00', endTime: '13:00' };
@@ -63,7 +63,8 @@ describe('server parking slot times', () => {
     });
   });
 
-  it('finds the day before', () => {
-    expect(dayBefore('2027-01-01')).toBe('2026-12-31');
+  it('steps by calendar day, also across a clock change', () => {
+    expect(addDays('2027-01-01', -1)).toBe('2026-12-31');
+    expect(addDays('2026-03-07', 1)).toBe('2026-03-08');
   });
 });

@@ -105,10 +105,7 @@ export function ReservationLine({
       </Pressable>
 
       <View style={styles.body}>
-        <Text
-          style={[styles.time, { color: c.paperInk }, isHistory && styles.struck]}
-          numberOfLines={1}
-        >
+        <Text style={[styles.time, { color: c.paperInk }, isHistory && styles.struck]}>
           {timeText ?? t('parking.all_day')}
         </Text>
         <Text style={[styles.who, { color: c.paperMuted }]}>

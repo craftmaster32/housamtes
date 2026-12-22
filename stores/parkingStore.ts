@@ -613,7 +613,10 @@ export const useParkingStore = create<ParkingStore>()(
           if (reservation && current && current.occupant === reservation.requestedBy) {
             const today = new Date();
             const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-            if (slotCoversDay(reservation, todayStr)) {
+            // Parked again after the slot ended — that's a fresh claim, leave it.
+            const parkedAfterSlot =
+              new Date(current.startTime).getTime() >= slotEndsAt(reservation).getTime();
+            if (slotCoversDay(reservation, todayStr) && !parkedAfterSlot) {
               await get().release(houseId);
             }
           }
