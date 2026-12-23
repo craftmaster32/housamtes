@@ -1,5 +1,5 @@
 // Housemates — parking-check Edge Function
-// Schedule: every 30 minutes via Supabase cron (set up in dashboard).
+// Schedule: every 5 minutes via pg_cron (migration 20261222120000_schedule_parking_check.sql).
 //
 // Handles four time-sensitive parking scenarios:
 //   #3  Spot still taken when a reservation's start time arrives → notify both parties
