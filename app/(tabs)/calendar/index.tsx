@@ -11,7 +11,7 @@ import { useLanguageStore } from '@stores/languageStore';
 import { useCalendarEvents } from '@hooks/useCalendarEvents';
 import { useHeadingFont } from '@hooks/useHeadingFont';
 import { useHandFont } from '@hooks/useHandFont';
-import { openGoogleCalendar, downloadIcs } from '@utils/calendarWeb';
+import { openGoogleCalendar, downloadIcs, webEvent } from '@utils/calendarWeb';
 import { resolveName } from '@utils/housemates';
 import { isRTL } from '@lib/i18n';
 import { Alert } from '@lib/alert';
@@ -175,17 +175,19 @@ export default function CalendarScreen(): React.JSX.Element {
           await syncParkingApproved({
             id: item.sourceId,
             requestedBy: who,
-            date: item.date,
+            date: item.startDate ?? item.date,
             startTime: item.startTime,
             endTime: item.endTime,
+            endDate: item.endDate,
           });
         } else if (item.type === 'parking-pending') {
           await syncParkingPending({
             id: item.sourceId,
             requestedBy: who,
-            date: item.date,
+            date: item.startDate ?? item.date,
             startTime: item.startTime,
             endTime: item.endTime,
+            endDate: item.endDate,
           });
         }
       } catch {
@@ -196,21 +198,11 @@ export default function CalendarScreen(): React.JSX.Element {
   );
 
   const handleGoogle = useCallback((item: CalendarEvent): void => {
-    openGoogleCalendar({
-      title: item.title,
-      date: item.date,
-      startTime: item.startTime,
-      endTime: item.endTime,
-    });
+    openGoogleCalendar(webEvent(item));
   }, []);
 
   const handleIcs = useCallback((item: CalendarEvent): void => {
-    downloadIcs({
-      title: item.title,
-      date: item.date,
-      startTime: item.startTime,
-      endTime: item.endTime,
-    });
+    downloadIcs(webEvent(item));
   }, []);
 
   const syncStateFor = useCallback(

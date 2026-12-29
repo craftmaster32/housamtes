@@ -44,6 +44,8 @@ export interface ParkingReservation {
   date: string;
   startTime?: string; // HH:MM
   endTime?: string; // HH:MM
+  /** The last day of a slot that runs over several days (YYYY-MM-DD). */
+  endDate?: string;
   note: string;
   status: ParkingReservationStatus;
   createdAt: string;
@@ -251,28 +253,29 @@ export function isDateConflict(
   startTime: string | undefined,
   endTime: string | undefined,
   reservations: ParkingReservation[],
-  resolveName?: (id: string) => string
+  resolveName?: (id: string) => string,
+  endDate?: string
 ): ConflictResult {
   // Only one of the two times is set — the form is mid-entry; don't block.
   if (Boolean(startTime) !== Boolean(endTime)) return { conflict: null, warning: null };
 
-  const wanted = slotMinutes({ startTime, endTime });
+  const wanted = slotMinutes({ date, startTime, endTime, endDate });
 
   let smallestGap = Infinity;
   let gapWarning: string | null = null;
 
   for (const r of reservations) {
     if (r.status !== 'approved' && r.status !== 'pending') continue;
-    // An overnight slot reaches into the next day, so neighbours count too.
+    // Slots can reach into later days (overnight or several days), so other
+    // days count too.
     const dayOffset = daysBetween(date, r.date);
-    if (Math.abs(dayOffset) > 1) continue;
     const slot = slotMinutes(r);
     const exStart = slot.start + dayOffset * DAY_MINUTES;
     const exEnd = slot.end + dayOffset * DAY_MINUTES;
     const overlaps = wanted.start < exEnd && wanted.end > exStart;
     const bothTimed = Boolean(startTime && endTime && r.startTime && r.endTime);
-    // An all-day slot on another day only matters when the two really overlap.
-    if (dayOffset !== 0 && !bothTimed && !overlaps) continue;
+    // An all-day slot only matters when the two really overlap.
+    if (!bothTimed && !overlaps) continue;
 
     const name = resolveName ? resolveName(r.requestedBy) : r.requestedBy;
     const label = r.status === 'approved' ? 'reserved' : 'pending';
@@ -355,6 +358,7 @@ export const useParkingStore = create<ParkingStore>()(
             date: r.date,
             startTime: r.start_time ?? undefined,
             endTime: r.end_time ?? undefined,
+            endDate: r.end_date ?? undefined,
             note: r.note ?? '',
             status: r.status as ParkingReservationStatus,
             createdAt: r.created_at,
@@ -556,6 +560,9 @@ export const useParkingStore = create<ParkingStore>()(
             date: data.date,
             start_time: data.startTime ?? null,
             end_time: data.endTime ?? null,
+            // Only sent for a booking over several days, so a same-day booking
+            // never depends on the column.
+            ...(data.endDate ? { end_date: data.endDate } : {}),
             note: data.note,
           })
           .select()
@@ -570,6 +577,7 @@ export const useParkingStore = create<ParkingStore>()(
           date: inserted.date,
           startTime: inserted.start_time ?? undefined,
           endTime: inserted.end_time ?? undefined,
+          endDate: inserted.end_date ?? undefined,
           note: inserted.note ?? '',
           status: 'pending',
           createdAt: inserted.created_at,
@@ -592,6 +600,7 @@ export const useParkingStore = create<ParkingStore>()(
             name: displayName,
             date: data.date,
             time: timeRange,
+            endDate: data.endDate ?? '',
             note: data.note ?? '',
           },
           data: { screen: 'parking' },

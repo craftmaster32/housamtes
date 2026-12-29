@@ -421,24 +421,30 @@ export function instantPushCopy(key: string, lang: Lang, p: CopyParams): PushCop
       const d = shortDate(lang, str(p, 'date'));
       const when = atTime(lang, str(p, 'time'));
       const note = str(p, 'note');
+      // A booking over several days names the day it ends.
+      const endDate = str(p, 'endDate');
+      const untilDay = endDate ? shortDate(lang, endDate) : '';
       if (es) {
         const noteStr = note ? ` — "${note}"` : '';
+        const untilStr = untilDay ? ` hasta el ${untilDay}` : '';
         return {
           title: '🙏 ¡Pide la plaza!',
-          body: `${name} quiere la plaza el ${d}${when}${noteStr}. ¡Vota!`,
+          body: `${name} quiere la plaza el ${d}${when}${untilStr}${noteStr}. ¡Vota!`,
         };
       }
       if (he) {
         const noteStr = note ? ` — "${note}"` : '';
+        const untilStr = untilDay ? ` עד ${untilDay}` : '';
         return {
           title: '🙏 קורא/ת דיבס!',
-          body: `${name} רוצה את החניה ב-${d}${when}${noteStr}. הצביעו!`,
+          body: `${name} רוצה את החניה ב-${d}${when}${untilStr}${noteStr}. הצביעו!`,
         };
       }
       const noteStr = note ? ` — "${note}"` : '';
+      const untilStr = untilDay ? ` until ${untilDay}` : '';
       return {
         title: '🙏 Calling dibs!',
-        body: `${name} wants the spot on ${d}${when}${noteStr}. Vote!`,
+        body: `${name} wants the spot on ${d}${when}${untilStr}${noteStr}. Vote!`,
       };
     }
 

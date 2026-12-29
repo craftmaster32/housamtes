@@ -87,15 +87,36 @@ export function byDayThenStart(a: ParkingReservation, b: ParkingReservation): nu
   return a.date.localeCompare(b.date) || byStartTime(a, b);
 }
 
+/** A short day name for a YYYY-MM-DD, e.g. "Fri, 2 Jan". */
+export function shortDayLabel(dateStr: string, locale: string): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(locale, {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+  });
+}
+
+/** The reservation has an end day after its start day (a booking over days). */
+export function hasEndDay(r: Partial<Pick<ParkingReservation, 'date' | 'endDate'>>): boolean {
+  return !!r.endDate && !!r.date && r.endDate > r.date;
+}
+
 /**
  * "09:00 – 13:00", "09:00", or null when the reservation is all day. An
- * overnight one ends with the given label: "22:00 – 08:00 (next day)".
+ * overnight one ends with the given label: "22:00 – 08:00 (next day)". One
+ * with an end day names it: "22:00 – Fri, 2 Jan, 08:00".
  */
 export function timeRange(
-  r: Pick<ParkingReservation, 'startTime' | 'endTime'>,
-  nextDayLabel: string
+  r: Pick<ParkingReservation, 'startTime' | 'endTime'> &
+    Partial<Pick<ParkingReservation, 'date' | 'endDate'>>,
+  nextDayLabel: string,
+  endDayLabel?: string
 ): string | null {
   if (!r.startTime) return null;
+  if (endDayLabel && hasEndDay(r)) {
+    return `${r.startTime} – ${endDayLabel}${r.endTime ? `, ${r.endTime}` : ''}`;
+  }
   const nextDay = isOvernight(r.startTime, r.endTime) ? ` (${nextDayLabel})` : '';
   return `${r.startTime}${r.endTime ? ` – ${r.endTime}` : ''}${nextDay}`;
 }

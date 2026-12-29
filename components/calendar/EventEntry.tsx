@@ -55,10 +55,16 @@ function EventEntryComponent({
   const hand = useHandFont();
   const color = typeColor(item.type, c);
 
+  // A parking booking over several days shows one row per day: its start time
+  // on the first day, its end time on the last, and no time between.
+  const firstDay = item.startDate ?? item.date;
   const range =
-    item.endDate && item.endDate !== item.date
-      ? `${formatShortDate(item.date, i18n.language)} – ${formatShortDate(item.endDate, i18n.language)}`
+    item.endDate && item.endDate !== firstDay
+      ? `${formatShortDate(firstDay, i18n.language)} – ${formatShortDate(item.endDate, i18n.language)}`
       : null;
+  const spansDays = !!item.startDate && !!item.endDate && item.endDate > item.startDate;
+  const shownStart = spansDays && item.date !== firstDay ? undefined : item.startTime;
+  const shownEnd = spansDays && item.date !== item.endDate ? undefined : item.endTime;
 
   return (
     <Pressable
@@ -73,9 +79,9 @@ function EventEntryComponent({
       accessibilityState={{ expanded }}
     >
       <View style={styles.timeCol}>
-        <Text style={[styles.time, hand, { color: c.textSecondary }]}>{item.startTime ?? ''}</Text>
-        {!!item.endTime && (
-          <Text style={[styles.timeEnd, hand, { color: c.textTertiary }]}>{item.endTime}</Text>
+        <Text style={[styles.time, hand, { color: c.textSecondary }]}>{shownStart ?? ''}</Text>
+        {!!shownEnd && (
+          <Text style={[styles.timeEnd, hand, { color: c.textTertiary }]}>{shownEnd}</Text>
         )}
       </View>
       <View style={[styles.stroke, { backgroundColor: color }]} />

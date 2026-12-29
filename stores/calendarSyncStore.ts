@@ -39,6 +39,8 @@ interface CalendarSyncStore {
     date: string;
     startTime?: string;
     endTime?: string;
+    /** Last day of a booking over several days. */
+    endDate?: string;
   }) => Promise<void>;
   syncParkingApproved: (params: {
     id: string;
@@ -46,16 +48,23 @@ interface CalendarSyncStore {
     date: string;
     startTime?: string;
     endTime?: string;
+    /** Last day of a booking over several days. */
+    endDate?: string;
   }) => Promise<void>;
   removeCalendarEvent: (key: string) => Promise<void>;
 }
 
+import { daysBetween } from '@utils/parkingSlots';
+
 function buildDates(
   date: string,
   startTime?: string,
-  endTime?: string
+  endTime?: string,
+  lastDay?: string
 ): { startDate: Date; endDate: Date; allDay: boolean } {
   const [year, month, day] = date.split('-').map(Number);
+  // A booking over several days ends on its last day.
+  const extraDays = lastDay && lastDay > date ? daysBetween(date, lastDay) : 0;
   if (startTime) {
     const [sh, sm] = startTime.split(':').map(Number);
     const startDate = new Date(year, month - 1, day, sh, sm, 0);
@@ -63,15 +72,15 @@ function buildDates(
       ? ((): Date => {
           const [eh, em] = endTime.split(':').map(Number);
           // An end earlier than the start is an overnight slot: it ends the next day.
-          const endDay = eh * 60 + em < sh * 60 + sm ? day + 1 : day;
-          return new Date(year, month - 1, endDay, eh, em, 0);
+          const overnight = eh * 60 + em < sh * 60 + sm ? 1 : 0;
+          return new Date(year, month - 1, day + Math.max(extraDays, overnight), eh, em, 0);
         })()
       : new Date(startDate.getTime() + 60 * 60 * 1000);
     return { startDate, endDate, allDay: false };
   }
   return {
     startDate: new Date(year, month - 1, day, 0, 0, 0),
-    endDate: new Date(year, month - 1, day, 23, 59, 59),
+    endDate: new Date(year, month - 1, day + extraDays, 23, 59, 59),
     allDay: true,
   };
 }
@@ -175,6 +184,7 @@ export const useCalendarSyncStore = create<CalendarSyncStore>()(
           date,
           startTime,
           endTime,
+          endDate: lastDay,
         }): Promise<void> => {
           const { connected, autoSync, eventMap } = get();
           if (!connected || !autoSync.parking) return;
@@ -182,7 +192,7 @@ export const useCalendarSyncStore = create<CalendarSyncStore>()(
           if (eventMap[key]) return;
           const calendarId = await getWritableCalendarId();
           if (!calendarId) return;
-          const { startDate, endDate, allDay } = buildDates(date, startTime, endTime);
+          const { startDate, endDate, allDay } = buildDates(date, startTime, endTime, lastDay);
           const newId = await ExpoCalendar!.createEventAsync(calendarId, {
             title: `🅿️ Parking – ${requestedBy} (pending)`,
             startDate,
@@ -200,13 +210,14 @@ export const useCalendarSyncStore = create<CalendarSyncStore>()(
           date,
           startTime,
           endTime,
+          endDate: lastDay,
         }): Promise<void> => {
           const { connected, autoSync, eventMap } = get();
           if (!connected || !autoSync.parking) return;
           const key = `pk-${id}`;
           const calendarId = await getWritableCalendarId();
           if (!calendarId) return;
-          const { startDate, endDate, allDay } = buildDates(date, startTime, endTime);
+          const { startDate, endDate, allDay } = buildDates(date, startTime, endTime, lastDay);
           const newId = await createOrUpdate(calendarId, eventMap[key], {
             title: `🅿️ Parking – ${requestedBy}`,
             startDate,

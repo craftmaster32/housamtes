@@ -62,6 +62,8 @@ interface Reservation {
   date: string;
   start_time: string | null;
   end_time: string | null;
+  /** Last day of a booking over several days; null means the start day. */
+  end_date: string | null;
   note: string | null;
   status: 'pending' | 'approved' | 'rejected';
   created_at: string;
@@ -189,12 +191,13 @@ Deno.serve(async (_req: Request): Promise<Response> => {
     const windowStart = utcDateStr(-2 * 86_400_000);
     const windowEnd = utcDateStr(3 * 86_400_000);
 
-    // Fetch upcoming/active reservations across the wide window
+    // Fetch upcoming/active reservations across the wide window. A booking
+    // over several days that started earlier counts while it still runs.
     const { data: reservations, error: resErr } = await supabase
       .from('parking_reservations')
       .select('*')
       .in('status', ['approved', 'pending'])
-      .gte('date', windowStart)
+      .or(`date.gte.${windowStart},end_date.gte.${windowStart}`)
       .lte('date', windowEnd);
     if (resErr) {
       console.error('[parking-check] reservations fetch error:', resErr);
@@ -218,9 +221,11 @@ Deno.serve(async (_req: Request): Promise<Response> => {
       });
     }
 
+    // A past pending booking over several days can be in both lists.
+    const windowIds = new Set(((reservations ?? []) as Reservation[]).map((r) => r.id));
     const allReservations = [
       ...((reservations ?? []) as Reservation[]),
-      ...((pastPending ?? []) as Reservation[]),
+      ...((pastPending ?? []) as Reservation[]).filter((r) => !windowIds.has(r.id)),
     ];
 
     // Pre-fetch votes for all pending reservations so we can tally at deadline
@@ -707,7 +712,12 @@ Deno.serve(async (_req: Request): Promise<Response> => {
               sessionByHouse.set(houseId, session);
               r.auto_claimed = true;
               updates.push({ id: r.id, patch: { auto_claimed: true } });
-              const untilLabel = r.end_time ? ` until ${r.end_time}` : ' for the day';
+              const untilDay = r.end_date && r.end_date > r.date ? `${r.end_date} ` : '';
+              const untilLabel = r.end_time
+                ? ` until ${untilDay}${r.end_time}`
+                : untilDay
+                  ? ` until the end of ${r.end_date}`
+                  : ' for the day';
               await sendToUser(
                 supabase,
                 r.requested_by,
@@ -758,9 +768,11 @@ Deno.serve(async (_req: Request): Promise<Response> => {
       const timedApproved = houseReservations.filter(
         (r) => r.status === 'approved' && r.start_time && r.end_time
       );
-      const isOvernight = (r: Reservation): boolean =>
-        toMinutes(r.end_time!) < toMinutes(r.start_time!);
-      const tonightRunsOver = timedApproved.some((r) => r.date === today && isOvernight(r));
+      // Reaches midnight or past it: overnight (also one ending at 00:00) or a
+      // booking over several days.
+      const runsPastToday = (r: Reservation): boolean => slotMinutesFrom(r, today).end >= 24 * 60;
+      // A booking from an earlier day can run past tonight too.
+      const tonightRunsOver = timedApproved.some((r) => r.date <= today && runsPastToday(r));
       const todayApproved = timedApproved
         .filter(
           (r) =>

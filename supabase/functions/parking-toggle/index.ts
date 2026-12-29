@@ -22,6 +22,7 @@ interface ReservationRow {
   date: string;
   start_time: string | null;
   end_time: string | null;
+  end_date: string | null;
 }
 
 function json(body: unknown, status = 200): Response {
@@ -181,11 +182,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
     const { data: reservations } = await supabase
       .from('parking_reservations')
-      .select('requested_by, date, start_time, end_time')
+      .select('requested_by, date, start_time, end_time, end_date')
       .eq('house_id', houseId)
       .eq('status', 'approved')
-      // Yesterday too: an overnight slot may still be running this morning.
-      .in('date', [addDays(dateStr, -1), dateStr]);
+      // Yesterday too: an overnight slot may still be running this morning,
+      // and a booking over several days may have started earlier.
+      .lte('date', dateStr)
+      .or(`date.gte.${addDays(dateStr, -1)},end_date.gte.${dateStr}`);
 
     const blocked = ((reservations ?? []) as ReservationRow[]).find((r) => {
       if (r.requested_by === userId) return false;

@@ -1,9 +1,25 @@
+import type { CalendarEvent } from '@components/calendar/calendarMeta';
+
 export interface WebCalendarEvent {
   title: string;
   date: string; // YYYY-MM-DD
   startTime?: string; // HH:MM
   endTime?: string; // HH:MM
+  /** Last day of an entry over several days (YYYY-MM-DD). */
+  endDate?: string;
   notes?: string;
+}
+
+/** What the Google and .ics links get: a parking booking keeps its whole range. */
+export function webEvent(item: CalendarEvent): WebCalendarEvent {
+  const isParking = item.type === 'parking' || item.type === 'parking-pending';
+  return {
+    title: item.title,
+    date: isParking ? (item.startDate ?? item.date) : item.date,
+    startTime: item.startTime,
+    endTime: item.endTime,
+    ...(isParking && item.endDate ? { endDate: item.endDate } : {}),
+  };
 }
 
 function stripDashes(date: string): string {
@@ -27,18 +43,22 @@ function nextDayYMD(date: string): string {
 }
 
 function buildDateRange(event: WebCalendarEvent): { start: string; end: string; allDay: boolean } {
+  const lastDay = event.endDate && event.endDate > event.date ? event.endDate : undefined;
   if (event.startTime) {
+    // The end time falls on the last day, or the next day for an overnight slot.
+    const overnight = !!event.endTime && event.endTime < event.startTime;
+    const endDay = lastDay ?? (overnight ? nextDayYMD(event.date) : event.date);
     return {
       start: formatDateTime(event.date, event.startTime),
       end: event.endTime
-        ? formatDateTime(event.date, event.endTime)
+        ? formatDateTime(endDay, event.endTime)
         : addOneHour(event.date, event.startTime),
       allDay: false,
     };
   }
   return {
     start: stripDashes(event.date),
-    end: nextDayYMD(event.date),
+    end: nextDayYMD(lastDay ?? event.date),
     allDay: true,
   };
 }

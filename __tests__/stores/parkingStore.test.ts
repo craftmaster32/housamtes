@@ -564,6 +564,53 @@ describe('overnight reservations', () => {
   });
 });
 
+describe('reservations over several days', () => {
+  // Ido has the spot Mon 20 Apr 18:00 to Thu 23 Apr 09:00.
+  const trip = reservation({
+    requestedBy: 'ido',
+    status: 'approved',
+    date: '2026-04-20',
+    startTime: '18:00',
+    endTime: '09:00',
+    endDate: '2026-04-23',
+  });
+
+  it.each([
+    ['a middle day', '2026-04-22', '10:00', '12:00'],
+    ['all of a middle day', '2026-04-21', undefined, undefined],
+    ['the last morning', '2026-04-23', '08:00', '10:00'],
+  ])('clashes with a request for %s', (_label, date, start, end) => {
+    expect(isDateConflict(date, start, end, [trip]).conflict).not.toBeNull();
+  });
+
+  it('allows the last day once the booking is over', () => {
+    expect(isDateConflict('2026-04-23', '10:00', '12:00', [trip]).conflict).toBeNull();
+    expect(isDateConflict('2026-04-24', undefined, undefined, [trip]).conflict).toBeNull();
+  });
+
+  it('checks a new booking over several days against slots on its middle days', () => {
+    const later = reservation({
+      status: 'pending',
+      date: '2026-04-27',
+      startTime: '10:00',
+      endTime: '11:00',
+    });
+    expect(
+      isDateConflict('2026-04-25', '12:00', '12:00', [later], undefined, '2026-04-28').conflict
+    ).toMatch(/Overlaps/);
+    expect(
+      isDateConflict('2026-04-25', undefined, undefined, [later], undefined, '2026-04-26').conflict
+    ).toBeNull();
+  });
+
+  it('holds the spot on every day of the booking', () => {
+    const at = (d: number, h: number): Date => new Date(2026, 3, d, h, 0);
+    const other = { id: 's', occupant: 'lior', startTime: at(20, 12).toISOString() };
+    expect(findBlockedReservation(other, [trip], at(22, 3))).toBe(trip);
+    expect(findBlockedReservation(other, [trip], at(23, 9))).toBeNull();
+  });
+});
+
 describe('findEndedReservation', () => {
   const now = new Date(2026, 9, 31, 19, 30);
   const parkedAt = (d: number, h: number): string => new Date(2026, 9, d, h, 0).toISOString();

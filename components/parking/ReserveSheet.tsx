@@ -11,12 +11,12 @@ import { useHandFont } from '@hooks/useHandFont';
 import { useReserveForm } from '@hooks/useReserveForm';
 import { useLanguageStore } from '@stores/languageStore';
 import type { ParkingReservation, ParkingSession } from '@stores/parkingStore';
-import { addDays, parseDateParts } from '@utils/parkingDates';
+import { shortDayLabel } from '@utils/parkingDates';
 import { mf, ms } from '@utils/responsive';
 import { LineField } from './LineField';
 import { TimePickerModal } from './TimePickerModal';
 
-type TimeFieldKey = 'start' | 'end';
+type FieldKey = 'start' | 'end';
 
 /** One hour after 'HH:MM' (capped at 23:55), as a starting point for the end time. */
 function hourAfter(time: string): string {
@@ -35,7 +35,7 @@ export interface ReserveSheetProps {
 }
 
 /**
- * "Reserve Parking" bottom sheet: pick a day, optional start/end times and a
+ * "Reserve Parking" bottom sheet: pick a start and end day, optional times and a
  * note. Clashes show on a blue sticky note; Cancel is a link, Request the big
  * blue button.
  */
@@ -52,28 +52,40 @@ export function ReserveSheet({
   const c = useThemedColors();
   const hand = useHandFont();
   const language = useLanguageStore((s) => s.language);
-  const [showDatePicker, setShowDatePicker] = useState(false);
-  const [timeField, setTimeField] = useState<TimeFieldKey | null>(null);
+  const [dateField, setDateField] = useState<FieldKey | null>(null);
+  const [timeField, setTimeField] = useState<FieldKey | null>(null);
   const form = useReserveForm({ myId, myName, houseId, reservations, current, onDone: onClose });
-  const { date, startTime, endTime, saving, dateConflict, setDate, setStartTime, setEndTime } =
-    form;
+  const {
+    date,
+    endDate,
+    startTime,
+    endTime,
+    saving,
+    dateConflict,
+    setDate,
+    setEndDate,
+    setStartTime,
+    setEndTime,
+  } = form;
 
   const handleClose = useCallback((): void => {
     form.reset();
-    setShowDatePicker(false);
+    setDateField(null);
     setTimeField(null);
     onClose();
   }, [form, onClose]);
 
-  // The date opens the pop-up calendar (a sibling Modal, see below).
-  const openDatePicker = useCallback((): void => setShowDatePicker(true), []);
-  const closeDatePicker = useCallback((): void => setShowDatePicker(false), []);
+  // Each day opens the pop-up calendar (a sibling Modal, see below).
+  const openStartDay = useCallback((): void => setDateField('start'), []);
+  const openEndDay = useCallback((): void => setDateField('end'), []);
+  const closeDatePicker = useCallback((): void => setDateField(null), []);
   const handleDateChange = useCallback(
     (d: string): void => {
-      setDate(d);
-      setShowDatePicker(false);
+      if (dateField === 'end') setEndDate(d);
+      else setDate(d);
+      setDateField(null);
     },
-    [setDate]
+    [dateField, setDate, setEndDate]
   );
 
   // Each time opens the time pop-up; Clear takes it back to no time.
@@ -98,9 +110,8 @@ export function ReserveSheet({
       ? startTime || '09:00'
       : endTime || (startTime ? hourAfter(startTime) : '10:00');
 
-  const { dayNum, monthShort, weekdayFull } = parseDateParts(date, language);
-  const dateLabel = `${weekdayFull}, ${dayNum} ${monthShort}`;
-  const endDay = parseDateParts(addDays(date, 1), language);
+  const startDayLabel = shortDayLabel(date, language);
+  const endDayLabel = shortDayLabel(endDate, language);
   const overlay = c === darkColors ? 'rgba(0,0,0,0.6)' : 'rgba(34,32,29,0.42)';
   const disabled = saving || !!dateConflict;
 
@@ -125,13 +136,26 @@ export function ReserveSheet({
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}
             >
-              <LineField
-                label={t('parking.date')}
-                value={dateLabel}
-                icon="calendar-outline"
-                onPress={openDatePicker}
-                accessibilityHint={t('common.pick_date')}
-              />
+              <View style={styles.twoCol}>
+                <View style={styles.col}>
+                  <LineField
+                    label={t('parking.start_day')}
+                    value={startDayLabel}
+                    icon="calendar-outline"
+                    onPress={openStartDay}
+                    accessibilityHint={t('common.pick_date')}
+                  />
+                </View>
+                <View style={styles.col}>
+                  <LineField
+                    label={t('parking.end_day')}
+                    value={endDayLabel}
+                    icon="calendar-outline"
+                    onPress={openEndDay}
+                    accessibilityHint={t('common.pick_date')}
+                  />
+                </View>
+              </View>
 
               {form.stickyLines.length > 0 && (
                 <View
@@ -169,8 +193,13 @@ export function ReserveSheet({
 
               {form.endsNextDay && (
                 <Text selectable style={[styles.nextDay, { color: c.textSecondary }]}>
-                  {t('parking.ends_next_day', {
-                    day: `${endDay.weekdayFull}, ${endDay.dayNum} ${endDay.monthShort}`,
+                  {t('parking.ends_next_day', { day: endDayLabel })}
+                </Text>
+              )}
+              {form.hasEndDay && (
+                <Text selectable style={[styles.nextDay, { color: c.textSecondary }]}>
+                  {t('parking.ends_on', {
+                    day: endTime ? `${endDayLabel}, ${endTime}` : endDayLabel,
                   })}
                 </Text>
               )}
@@ -222,8 +251,8 @@ export function ReserveSheet({
 
       {/* Sibling of the sheet (not nested) — nested RN Modals misbehave on Android. */}
       <DatePickerModal
-        visible={visible && showDatePicker}
-        value={date}
+        visible={visible && dateField !== null}
+        value={dateField === 'end' ? endDate : date}
         onSelect={handleDateChange}
         onClose={closeDatePicker}
       />

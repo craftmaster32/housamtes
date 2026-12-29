@@ -15,7 +15,7 @@ import {
   type ParkingVoteChoice,
 } from '@stores/parkingStore';
 import { resolveName } from '@utils/housemates';
-import { parseDateParts, timeRange } from '@utils/parkingDates';
+import { hasEndDay, parseDateParts, shortDayLabel, timeRange } from '@utils/parkingDates';
 import { mf, ms } from '@utils/responsive';
 import { MARGIN_W } from './PaperSlice';
 import { reservationStatus } from './reservationStatus';
@@ -84,7 +84,10 @@ export function ReservationLine({
   const handleDatePress = useCallback(() => onDatePress(item.date), [onDatePress, item.date]);
 
   const { dayNum, monthAbbr, weekdayFull, weekdayShort } = parseDateParts(item.date, language);
-  const timeText = timeRange(item, t('parking.next_day'));
+  const endDay = hasEndDay(item) ? shortDayLabel(item.endDate ?? '', language) : undefined;
+  const timeText =
+    timeRange(item, t('parking.next_day'), endDay) ??
+    (endDay ? t('parking.all_day_until', { day: endDay }) : null);
   const who = isOwn ? t('parking.you') : resolveName(item.requestedBy, housemates);
 
   const line = (
