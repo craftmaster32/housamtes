@@ -1,9 +1,12 @@
 import {
+  endsOnLaterDay,
   isOvernight,
   isPastSlot,
   isSlotRunning,
   slotCoversDay,
+  slotEndDate,
   slotEndsAt,
+  slotMinutes,
 } from '@utils/parkingSlots';
 import { addDays, slotMinutesFrom } from '../../supabase/functions/_shared/parkingSlots';
 
@@ -44,6 +47,59 @@ describe('parkingSlots', () => {
   });
 });
 
+describe('parking slots over several days', () => {
+  // Fri 22:00 to Sun 10:00.
+  const weekend = {
+    date: '2027-01-01',
+    startTime: '22:00',
+    endTime: '10:00',
+    endDate: '2027-01-03',
+  };
+  // Whole days, Mon to Wed.
+  const days = { date: '2027-01-04', endDate: '2027-01-06' };
+
+  it('ends on the picked end day', () => {
+    expect(slotMinutes(weekend)).toEqual({ start: 1320, end: 2 * 1440 + 600 });
+    expect(slotEndsAt(weekend)).toEqual(new Date(2027, 0, 3, 10, 0));
+    expect(slotEndDate(weekend)).toBe('2027-01-03');
+    expect(endsOnLaterDay(weekend)).toBe(true);
+    expect(slotEndDate(days)).toBe('2027-01-06');
+    expect(slotEndsAt(days)).toEqual(new Date(2027, 0, 7, 0, 0));
+  });
+
+  it('runs and covers every day up to the end', () => {
+    expect(isSlotRunning(weekend, new Date(2027, 0, 2, 15, 0))).toBe(true);
+    expect(isSlotRunning(weekend, new Date(2027, 0, 3, 10, 0))).toBe(false);
+    expect(slotCoversDay(weekend, '2027-01-02')).toBe(true);
+    expect(slotCoversDay(weekend, '2027-01-03')).toBe(true);
+    expect(slotCoversDay(weekend, '2027-01-04')).toBe(false);
+    expect(slotCoversDay(days, '2027-01-05')).toBe(true);
+    expect(slotCoversDay(days, '2027-01-07')).toBe(false);
+    expect(isPastSlot(weekend, '2027-01-03')).toBe(false);
+    expect(isPastSlot(weekend, '2027-01-04')).toBe(true);
+  });
+
+  it('allows a later end time on the next day (longer than a day)', () => {
+    const long = {
+      date: '2027-01-01',
+      startTime: '10:00',
+      endTime: '12:00',
+      endDate: '2027-01-02',
+    };
+    expect(slotMinutes(long)).toEqual({ start: 600, end: 1440 + 720 });
+  });
+
+  it('keeps the old overnight rule when no end day is set', () => {
+    expect(slotEndDate({ date: '2027-01-01', startTime: '22:00', endTime: '08:00' })).toBe(
+      '2027-01-02'
+    );
+    expect(slotEndDate({ date: '2027-01-01', startTime: '09:00', endTime: '13:00' })).toBe(
+      '2027-01-01'
+    );
+    expect(slotEndDate({ date: '2027-01-01' })).toBe('2027-01-01');
+  });
+});
+
 describe('server parking slot times', () => {
   const row = { date: '2026-12-31', start_time: '22:00', end_time: '08:00' };
 
@@ -61,6 +117,42 @@ describe('server parking slot times', () => {
       start: 0,
       end: 1440,
     });
+  });
+
+  it('runs a booking over several days to its end day', () => {
+    const weekend = { ...row, date: '2027-01-01', end_time: '10:00', end_date: '2027-01-03' };
+    expect(slotMinutesFrom(weekend, '2027-01-02')).toEqual({ start: -120, end: 1440 + 600 });
+    expect(slotMinutesFrom(weekend, '2027-01-03')).toEqual({ start: -1560, end: 600 });
+    expect(
+      slotMinutesFrom(
+        { date: '2027-01-04', start_time: null, end_time: null, end_date: '2027-01-06' },
+        '2027-01-05'
+      )
+    ).toEqual({ start: -1440, end: 2880 });
+  });
+
+  it('matches the app for every kind of slot', () => {
+    const slots = [
+      { date: '2027-01-01', startTime: '22:00', endTime: '08:00' },
+      { date: '2027-01-01', startTime: '09:00', endTime: '13:00' },
+      { date: '2027-01-01' },
+      { date: '2027-01-01', startTime: '22:00', endTime: '10:00', endDate: '2027-01-03' },
+      { date: '2027-01-01', startTime: '10:00', endTime: '12:00', endDate: '2027-01-02' },
+      { date: '2027-01-01', endDate: '2027-01-05' },
+    ];
+    for (const s of slots) {
+      expect(
+        slotMinutesFrom(
+          {
+            date: s.date,
+            start_time: s.startTime ?? null,
+            end_time: s.endTime ?? null,
+            end_date: s.endDate ?? null,
+          },
+          s.date
+        )
+      ).toEqual(slotMinutes(s));
+    }
   });
 
   it('steps by calendar day, also across a clock change', () => {

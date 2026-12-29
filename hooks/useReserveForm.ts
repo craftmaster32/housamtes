@@ -11,7 +11,7 @@ import {
 } from '@stores/parkingStore';
 import { resolveName } from '@utils/housemates';
 import { todayString } from '@utils/parkingDates';
-import { isOvernight } from '@utils/parkingSlots';
+import { MAX_SLOT_DAYS, daysBetween, isOvernight, slotEndDate } from '@utils/parkingSlots';
 
 interface ReserveFormOptions {
   myId: string;
@@ -29,6 +29,10 @@ export interface ReserveForm {
   endTime: string;
   /** The end time is earlier than the start, so the slot ends the next day. */
   endsNextDay: boolean;
+  /** The day the slot ends on: the start day, the next morning or a picked end day. */
+  endDate: string;
+  /** An end day after the start day was picked (a booking over several days). */
+  hasEndDay: boolean;
   note: string;
   saving: boolean;
   error: string;
@@ -38,6 +42,7 @@ export interface ReserveForm {
   setDate: (d: string) => void;
   setStartTime: (t: string) => void;
   setEndTime: (t: string) => void;
+  setEndDate: (d: string) => void;
   setNote: (n: string) => void;
   reset: () => void;
   handleSave: () => Promise<void>;
@@ -63,6 +68,9 @@ export function useReserveForm({
   const [date, setDateRaw] = useState(todayStr);
   const [startTime, setStartRaw] = useState('');
   const [endTime, setEndRaw] = useState('');
+  // '' means no end day was picked: the slot ends on its start day (or the
+  // next morning when the end time is earlier than the start).
+  const [pickedEndDate, setPickedEndDate] = useState('');
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -75,12 +83,14 @@ export function useReserveForm({
             name: resolveName(current.occupant, housemates, t('common.unknown')),
           })
       : null;
+  const endDay = pickedEndDate > date ? pickedEndDate : undefined;
   const conflictResult: ConflictResult = isDateConflict(
     date,
     startTime || undefined,
     endTime || undefined,
     reservations,
-    (id: string): string => resolveName(id, housemates, t('common.unknown'))
+    (id: string): string => resolveName(id, housemates, t('common.unknown')),
+    endDay
   );
   const dateConflict = conflictResult.conflict;
   const dateWarning = conflictResult.warning;
@@ -92,6 +102,12 @@ export function useReserveForm({
   // Changing the date or a time clears an old error message.
   const setDate = useCallback((d: string): void => {
     setDateRaw(d);
+    // An end day before the new start day no longer makes sense.
+    setPickedEndDate((prev) => (prev && prev < d ? '' : prev));
+    setError('');
+  }, []);
+  const setEndDate = useCallback((d: string): void => {
+    setPickedEndDate(d);
     setError('');
   }, []);
   const setStartTime = useCallback((v: string): void => {
@@ -107,6 +123,7 @@ export function useReserveForm({
     setDateRaw(todayStr);
     setStartRaw('');
     setEndRaw('');
+    setPickedEndDate('');
     setNote('');
     setError('');
   }, [todayStr]);
@@ -121,7 +138,15 @@ export function useReserveForm({
       setError(t('parking.error_both_times'));
       return;
     }
-    if (startTime && endTime === startTime) {
+    if (pickedEndDate && pickedEndDate < date) {
+      setError(t('parking.error_end_before_start'));
+      return;
+    }
+    if (endDay && daysBetween(date, endDay) > MAX_SLOT_DAYS) {
+      setError(t('parking.error_too_long', { days: MAX_SLOT_DAYS }));
+      return;
+    }
+    if (!endDay && startTime && endTime === startTime) {
       setError(t('parking.error_same_times'));
       return;
     }
@@ -134,6 +159,7 @@ export function useReserveForm({
           date,
           startTime: startTime || undefined,
           endTime: endTime || undefined,
+          endDate: endDay,
           note,
         },
         myName,
@@ -145,6 +171,7 @@ export function useReserveForm({
         date,
         startTime: startTime || undefined,
         endTime: endTime || undefined,
+        endDate: endDay,
       }).catch(() => {});
       reset();
       onDone();
@@ -156,6 +183,8 @@ export function useReserveForm({
   }, [
     dateConflict,
     date,
+    endDay,
+    pickedEndDate,
     startTime,
     endTime,
     note,
@@ -174,7 +203,14 @@ export function useReserveForm({
     date,
     startTime,
     endTime,
-    endsNextDay: isOvernight(startTime, endTime),
+    endsNextDay: !endDay && isOvernight(startTime, endTime),
+    endDate: slotEndDate({
+      date,
+      startTime: startTime || undefined,
+      endTime: endTime || undefined,
+      endDate: endDay,
+    }),
+    hasEndDay: !!endDay,
     note,
     saving,
     error,
@@ -183,6 +219,7 @@ export function useReserveForm({
     setDate,
     setStartTime,
     setEndTime,
+    setEndDate,
     setNote,
     reset,
     handleSave,

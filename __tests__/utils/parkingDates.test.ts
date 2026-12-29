@@ -1,7 +1,9 @@
 import {
   byStartTime,
   formatSince,
+  hasEndDay,
   parseDateParts,
+  shortDayLabel,
   timeRange,
   toDateString,
 } from '@utils/parkingDates';
@@ -67,6 +69,21 @@ describe('parkingDates', () => {
     expect(timeRange({ startTime: '22:00', endTime: '08:00' }, 'next day')).toBe(
       '22:00 – 08:00 (next day)'
     );
+  });
+
+  it('names the end day of a booking over several days', () => {
+    const trip = {
+      date: '2027-01-01',
+      startTime: '22:00',
+      endTime: '10:00',
+      endDate: '2027-01-03',
+    };
+    expect(hasEndDay(trip)).toBe(true);
+    expect(hasEndDay({ date: '2027-01-01' })).toBe(false);
+    expect(timeRange(trip, 'next day', shortDayLabel('2027-01-03', 'en-GB'))).toBe(
+      '22:00 – Sun 3 Jan, 10:00'
+    );
+    expect(timeRange({ date: '2027-01-01', endDate: '2027-01-03' }, 'next day', 'Sun')).toBeNull();
   });
 
   it('sorts timed reservations by start and puts all-day ones last', () => {

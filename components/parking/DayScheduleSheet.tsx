@@ -10,8 +10,14 @@ import { useHousematesStore } from '@stores/housematesStore';
 import { useLanguageStore } from '@stores/languageStore';
 import { useParkingStore } from '@stores/parkingStore';
 import { resolveName } from '@utils/housemates';
-import { byDayThenStart, parseDateParts, timeRange } from '@utils/parkingDates';
-import { slotCoversDay } from '@utils/parkingSlots';
+import {
+  byDayThenStart,
+  hasEndDay,
+  parseDateParts,
+  shortDayLabel,
+  timeRange,
+} from '@utils/parkingDates';
+import { slotCoversDay, slotEndDate } from '@utils/parkingSlots';
 import { mf, ms } from '@utils/responsive';
 import { reservationStatus } from './reservationStatus';
 
@@ -72,11 +78,17 @@ export function DayScheduleSheet({
                     r.requestedBy === currentUserId
                       ? t('parking.you')
                       : resolveName(r.requestedBy, housemates);
-                  // Last night's overnight slot: only its end falls on this day.
+                  const endDay = hasEndDay(r)
+                    ? shortDayLabel(r.endDate ?? '', language)
+                    : undefined;
+                  // A slot from an earlier day: all of this day, or only its end.
                   const time =
-                    r.date < date && r.endTime
-                      ? t('parking.blocked_until', { time: r.endTime })
-                      : timeRange(r, t('parking.next_day'));
+                    r.date < date
+                      ? slotEndDate(r) > date || !r.endTime
+                        ? null
+                        : t('parking.blocked_until', { time: r.endTime })
+                      : (timeRange(r, t('parking.next_day'), endDay) ??
+                        (endDay ? t('parking.all_day_until', { day: endDay }) : null));
                   return (
                     <View key={r.id}>
                       {i > 0 && <DashedRule color={c.receiptRule} />}

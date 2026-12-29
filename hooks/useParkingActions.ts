@@ -92,6 +92,7 @@ export function useParkingActions(): ParkingActions {
             date: r.date,
             startTime: r.startTime,
             endTime: r.endTime,
+            endDate: r.endDate,
           }).catch(() => {});
         } else {
           removeCalendarEvent(`pk-${r.id}`).catch(() => {});
@@ -219,6 +220,7 @@ export function useParkingActions(): ParkingActions {
               date: reservation.date,
               startTime: reservation.startTime,
               endTime: reservation.endTime,
+              endDate: reservation.endDate,
             }).catch(() => {});
           }
         } catch (err) {

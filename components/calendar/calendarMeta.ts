@@ -8,6 +8,8 @@ export interface CalendarEvent {
   id: string;
   sourceId: string;
   date: string;
+  /** First day of a parking booking that shows on several days. */
+  startDate?: string;
   endDate?: string;
   title: string;
   type: CalendarEventType;

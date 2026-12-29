@@ -82,17 +82,32 @@ export function useCalendarEvents(gridStart: Date, gridEnd: Date): CalendarEvent
       const name = resolveName(r.requestedBy, housemates);
       if (r.status === 'approved' || r.status === 'pending') {
         const pending = r.status === 'pending';
-        list.push({
+        const item = {
           sourceId: r.id,
-          id: `pk-${r.id}`,
-          date: r.date,
           title: `${pending ? t('calendar.parking_pending') : t('calendar.legend_parking')} — ${name}`,
-          type: pending ? 'parking-pending' : 'parking',
+          type: pending ? ('parking-pending' as const) : ('parking' as const),
           detail: r.note,
           startTime: r.startTime,
           endTime: r.endTime,
+          endDate: r.endDate,
           person: r.requestedBy,
-        });
+        };
+        if (r.endDate && r.endDate > r.date) {
+          // A booking over several days shows on each of its days.
+          const cur = new Date(r.date + 'T00:00:00');
+          const end = new Date(r.endDate + 'T00:00:00');
+          while (cur <= end) {
+            list.push({
+              ...item,
+              id: `pk-${r.id}-${toYMD(cur)}`,
+              date: toYMD(cur),
+              startDate: r.date,
+            });
+            cur.setDate(cur.getDate() + 1);
+          }
+        } else {
+          list.push({ ...item, id: `pk-${r.id}`, date: r.date });
+        }
       }
     }
 

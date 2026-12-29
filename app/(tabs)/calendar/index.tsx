@@ -175,17 +175,19 @@ export default function CalendarScreen(): React.JSX.Element {
           await syncParkingApproved({
             id: item.sourceId,
             requestedBy: who,
-            date: item.date,
+            date: item.startDate ?? item.date,
             startTime: item.startTime,
             endTime: item.endTime,
+            endDate: item.endDate,
           });
         } else if (item.type === 'parking-pending') {
           await syncParkingPending({
             id: item.sourceId,
             requestedBy: who,
-            date: item.date,
+            date: item.startDate ?? item.date,
             startTime: item.startTime,
             endTime: item.endTime,
+            endDate: item.endDate,
           });
         }
       } catch {

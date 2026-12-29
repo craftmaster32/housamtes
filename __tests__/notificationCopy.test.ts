@@ -66,6 +66,25 @@ describe('instantPushCopy — coverage across event types', () => {
     expect(es!.body).toContain('visita');
   });
 
+  it('names the end day of a dibs request over several days', () => {
+    const en = instantPushCopy('parking_dibs', 'en', {
+      name: 'Ana',
+      date: '2026-09-01',
+      time: '18:00–10:00',
+      endDate: '2026-09-03',
+      note: '',
+    });
+    expect(en!.body).toContain('until');
+    const same = instantPushCopy('parking_dibs', 'en', {
+      name: 'Ana',
+      date: '2026-09-01',
+      time: '18:00',
+      endDate: '',
+      note: '',
+    });
+    expect(same!.body).not.toContain('until');
+  });
+
   it('uses a localized fallback name when the actor name is missing', () => {
     const he = instantPushCopy('task_assigned', 'he', { actorName: '', taskTitle: 'לשלם' });
     expect(he!.body).toContain('שותף');
