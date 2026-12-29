@@ -770,7 +770,8 @@ Deno.serve(async (_req: Request): Promise<Response> => {
       );
       // Runs past midnight: overnight or a booking over several days.
       const runsPastToday = (r: Reservation): boolean => slotMinutesFrom(r, today).end > 24 * 60;
-      const tonightRunsOver = timedApproved.some((r) => r.date === today && runsPastToday(r));
+      // A booking from an earlier day can run past tonight too.
+      const tonightRunsOver = timedApproved.some((r) => r.date <= today && runsPastToday(r));
       const todayApproved = timedApproved
         .filter(
           (r) =>

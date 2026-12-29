@@ -11,7 +11,7 @@ import { useLanguageStore } from '@stores/languageStore';
 import { useCalendarEvents } from '@hooks/useCalendarEvents';
 import { useHeadingFont } from '@hooks/useHeadingFont';
 import { useHandFont } from '@hooks/useHandFont';
-import { openGoogleCalendar, downloadIcs, type WebCalendarEvent } from '@utils/calendarWeb';
+import { openGoogleCalendar, downloadIcs, webEvent } from '@utils/calendarWeb';
 import { resolveName } from '@utils/housemates';
 import { isRTL } from '@lib/i18n';
 import { Alert } from '@lib/alert';
@@ -31,18 +31,6 @@ import {
 import { lightColors, useThemedColors, type ColorTokens } from '@constants/colors';
 import { font } from '@constants/typography';
 import { mf, ms } from '@utils/responsive';
-
-/** What the Google and .ics links get: a parking booking keeps its whole range. */
-function webEvent(item: CalendarEvent): WebCalendarEvent {
-  const isParking = item.type === 'parking' || item.type === 'parking-pending';
-  return {
-    title: item.title,
-    date: isParking ? (item.startDate ?? item.date) : item.date,
-    startTime: item.startTime,
-    endTime: item.endTime,
-    ...(isParking && item.endDate ? { endDate: item.endDate } : {}),
-  };
-}
 
 export default function CalendarScreen(): React.JSX.Element {
   // Tapping your way here (even from this page) shows the top of the page.

@@ -1,4 +1,4 @@
-import { openGoogleCalendar } from '@utils/calendarWeb';
+import { openGoogleCalendar, webEvent } from '@utils/calendarWeb';
 
 function datesFor(event: Parameters<typeof openGoogleCalendar>[0]): string {
   const open = jest.fn();
@@ -38,5 +38,26 @@ describe('calendar web links', () => {
     expect(
       datesFor({ title: 'Parking', date: '2027-01-01', startTime: '09:00', endTime: '13:00' })
     ).toBe('20270101T090000/20270101T130000');
+  });
+
+  it('gives a parking tile the whole booking, from its first day', () => {
+    const tile = {
+      id: 'pk-1-2027-01-02',
+      sourceId: '1',
+      date: '2027-01-02',
+      startDate: '2027-01-01',
+      endDate: '2027-01-03',
+      title: 'Parking',
+      type: 'parking' as const,
+      startTime: '22:00',
+      endTime: '10:00',
+    };
+    expect(webEvent(tile)).toEqual({
+      title: 'Parking',
+      date: '2027-01-01',
+      startTime: '22:00',
+      endTime: '10:00',
+      endDate: '2027-01-03',
+    });
   });
 });
