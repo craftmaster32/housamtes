@@ -9,6 +9,7 @@ import { useSettingsStore } from '@stores/settingsStore';
 import { usePersonalCalendar } from '@hooks/usePersonalCalendar';
 import { resolveName } from '@utils/housemates';
 import { expandRecurrenceDates, expandRecurringSpanDays } from '@utils/events';
+import { slotCoversDay } from '@utils/parkingSlots';
 import { toYMD, type CalendarEvent } from '@components/calendar/calendarMeta';
 
 /**
@@ -97,6 +98,8 @@ export function useCalendarEvents(gridStart: Date, gridEnd: Date): CalendarEvent
           const cur = new Date(r.date + 'T00:00:00');
           const end = new Date(r.endDate + 'T00:00:00');
           while (cur <= end) {
+            // A slot that ends at 00:00 takes none of its end day.
+            if (!slotCoversDay(r, toYMD(cur))) break;
             list.push({
               ...item,
               id: `pk-${r.id}-${toYMD(cur)}`,

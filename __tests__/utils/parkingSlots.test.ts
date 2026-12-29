@@ -89,6 +89,18 @@ describe('parking slots over several days', () => {
     expect(slotMinutes(long)).toEqual({ start: 600, end: 1440 + 720 });
   });
 
+  it('ends on the picked day when the end time is 00:00', () => {
+    const toMidnight = {
+      date: '2027-01-01',
+      startTime: '22:00',
+      endTime: '00:00',
+      endDate: '2027-01-03',
+    };
+    expect(slotEndDate(toMidnight)).toBe('2027-01-03');
+    expect(slotCoversDay(toMidnight, '2027-01-02')).toBe(true);
+    expect(slotCoversDay(toMidnight, '2027-01-03')).toBe(false);
+  });
+
   it('keeps the old overnight rule when no end day is set', () => {
     expect(slotEndDate({ date: '2027-01-01', startTime: '22:00', endTime: '08:00' })).toBe(
       '2027-01-02'

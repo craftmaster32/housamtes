@@ -204,12 +204,16 @@ export function useReserveForm({
     startTime,
     endTime,
     endsNextDay: !endDay && isOvernight(startTime, endTime),
-    endDate: slotEndDate({
-      date,
-      startTime: startTime || undefined,
-      endTime: endTime || undefined,
-      endDate: endDay,
-    }),
+    // An end day before the start stays on screen, so the error matches it.
+    endDate:
+      pickedEndDate && pickedEndDate < date
+        ? pickedEndDate
+        : slotEndDate({
+            date,
+            startTime: startTime || undefined,
+            endTime: endTime || undefined,
+            endDate: endDay,
+          }),
     hasEndDay: !!endDay,
     note,
     saving,

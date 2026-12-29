@@ -141,6 +141,15 @@ describe('useReserveForm', () => {
     expect(addReservation).not.toHaveBeenCalled();
   });
 
+  it('shows a picked end day that is before the start day', () => {
+    const form = renderForm();
+    act(() => {
+      form.current.setDate('2030-05-10');
+      form.current.setEndDate('2030-05-08');
+    });
+    expect(form.current.endDate).toBe('2030-05-08');
+  });
+
   it('drops an end day that falls before a new start day', () => {
     const form = renderForm();
     act(() => {

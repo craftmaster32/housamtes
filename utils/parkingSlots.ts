@@ -49,12 +49,16 @@ export function endsOnLaterDay(r: Slot): boolean {
   return slotMinutes(r).end > DAY_MINUTES;
 }
 
-/** The YYYY-MM-DD the slot ends on. */
+/**
+ * The YYYY-MM-DD the slot ends on: the day of its end time (so 00:00 is the
+ * new day), or the last whole day when it has no times.
+ */
 export function slotEndDate(r: Slot): string {
-  const days = Math.ceil(slotMinutes(r).end / DAY_MINUTES) - 1;
+  const { end } = slotMinutes(r);
+  const days = r.endTime ? Math.floor(end / DAY_MINUTES) : Math.ceil(end / DAY_MINUTES) - 1;
   const [y, m, d] = r.date.split('-').map(Number);
-  const end = new Date(Date.UTC(y, m - 1, d + Math.max(0, days)));
-  return end.toISOString().slice(0, 10);
+  const last = new Date(Date.UTC(y, m - 1, d + Math.max(0, days)));
+  return last.toISOString().slice(0, 10);
 }
 
 /** The moment a slot ends, in device-local time. */
