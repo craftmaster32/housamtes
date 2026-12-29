@@ -74,6 +74,7 @@ describe('parking slots over several days', () => {
     expect(slotCoversDay(weekend, '2027-01-03')).toBe(true);
     expect(slotCoversDay(weekend, '2027-01-04')).toBe(false);
     expect(slotCoversDay(days, '2027-01-05')).toBe(true);
+    expect(slotCoversDay(days, '2027-01-06')).toBe(true);
     expect(slotCoversDay(days, '2027-01-07')).toBe(false);
     expect(isPastSlot(weekend, '2027-01-03')).toBe(false);
     expect(isPastSlot(weekend, '2027-01-04')).toBe(true);
