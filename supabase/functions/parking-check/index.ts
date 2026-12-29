@@ -768,8 +768,9 @@ Deno.serve(async (_req: Request): Promise<Response> => {
       const timedApproved = houseReservations.filter(
         (r) => r.status === 'approved' && r.start_time && r.end_time
       );
-      // Runs past midnight: overnight or a booking over several days.
-      const runsPastToday = (r: Reservation): boolean => slotMinutesFrom(r, today).end > 24 * 60;
+      // Reaches midnight or past it: overnight (also one ending at 00:00) or a
+      // booking over several days.
+      const runsPastToday = (r: Reservation): boolean => slotMinutesFrom(r, today).end >= 24 * 60;
       // A booking from an earlier day can run past tonight too.
       const tonightRunsOver = timedApproved.some((r) => r.date <= today && runsPastToday(r));
       const todayApproved = timedApproved
